@@ -25,7 +25,9 @@ mknod -m 666 root/dev/urandom c 1 9
 ln -s /dev/null hooks/21-systemd-tmpfiles.hook
 ln -s /dev/null hooks/25-systemd-catalog.hook
 pacman=(pacman --config "$src/pacman.conf" --root /build/root --hookdir /build/hooks --noconfirm)
-"${pacman[@]}" -S base archlinuxarm-keyring labwc seatd xorg-xwayland xkeyboard-config wayland-utils libinput libxfixes
+packages=(base archlinuxarm-keyring labwc seatd xorg-xwayland xkeyboard-config wayland-utils libinput libxfixes)
+for attempt in 1 2 3 4 5; do "${pacman[@]}" -Sw "${packages[@]}" && break; sleep 3; done
+"${pacman[@]}" -S "${packages[@]}"
 bash "$src/build-wlroots.sh"
 bash "$src/build-labwc.sh"
 bash "$src/vulkan/build.sh"
