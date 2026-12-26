@@ -23,6 +23,10 @@ import UIKit
 ///   log TEXT           a marker in henge.log
 ///   stop               stop the Mac
 ///   exit               quit Henge
+///   omarchy            install Omarchy from Documents/Henge-Omarchy-ARM.zip if needed, then start it once JIT is on
+///   omarchy-set MEM CPUS   Omarchy's memory (GB) and CPUs for its next start
+///   chord CODE CODE…   Linux key codes held together (125 is Super, 42 Shift, 57 Space, 28 Return)
+///   at X Y             the Linux pointer to a fraction of the screen (0 to 1); tap: a click where it is
 /// Each command is written to henge.log as it runs, so the log has the timeline.
 enum Autopilot {
     private static let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -36,7 +40,8 @@ enum Autopilot {
         return (try? FileManager.default.moveItem(at: once, to: plan)) != nil
     }()
 
-    @MainActor static func run(start: @escaping (VirtualMac) -> Void) async {
+    @MainActor static func run(start: @escaping (VirtualMac) -> Void,
+                               omarchy: @escaping (OmarchyInstaller, OmarchyInstaller.Source?) -> Void) async {
         guard enabled else { return }
         let url = docs.appendingPathComponent("henge-autopilot.txt")
         HengeLog.log("autopilot", "following \(url.lastPathComponent)")
@@ -52,10 +57,25 @@ enum Autopilot {
                 if line.isEmpty || line.hasPrefix("#") { continue }
                 /* What is typed may be a password: the log gets its length only. */
                 HengeLog.log("autopilot", line.hasPrefix("type ") ? "type (\(line.count - 5) characters)" : line)
-                await perform(line, start: start)
+                if line == "omarchy" { await startOmarchy(omarchy) }
+                else { await perform(line, start: start) }
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
+    }
+
+    @MainActor private static func startOmarchy(_ open: (OmarchyInstaller, OmarchyInstaller.Source?) -> Void) async {
+        guard let installer = OmarchyInstaller.bundled else { HengeLog.log("autopilot", "this build has no Omarchy"); return }
+        if !installer.installed {
+            open(installer, .file(docs.appendingPathComponent("Henge-Omarchy-ARM.zip")))
+            for _ in 0..<1200 where !installer.installed { try? await Task.sleep(nanoseconds: 500_000_000) }
+            guard installer.installed else { HengeLog.log("autopilot", "Omarchy did not install"); return }
+            HengeLog.log("autopilot", "Omarchy installed")
+            try? await Task.sleep(nanoseconds: 2_000_000_000) // its setup screen closes first
+        }
+        for _ in 0..<240 where !JITBootstrap.ready { try? await Task.sleep(nanoseconds: 500_000_000) }
+        guard JITBootstrap.ready else { HengeLog.log("autopilot", "JIT is not on; not starting Omarchy"); return }
+        open(installer, nil)
     }
 
     @MainActor private static func perform(_ line: String, start: (VirtualMac) -> Void) async {
@@ -77,6 +97,22 @@ enum Autopilot {
                 return
             }
             start(mac)
+        case "omarchy-set":
+            let v = arg.split(separator: " ").compactMap { Int($0) }
+            guard v.count == 2 else { HengeLog.log("autopilot", "omarchy-set wants MEM CPUS"); return }
+            UserDefaults.standard.set(v[0], forKey: OmarchyResources.memoryKey)
+            UserDefaults.standard.set(v[1], forKey: OmarchyResources.cpuKey)
+        case "chord":
+            let codes = arg.split(separator: " ").compactMap { UInt16($0) }
+            for code in codes { henge_vm_key(code, 1); try? await Task.sleep(nanoseconds: 40_000_000) }
+            for code in codes.reversed() { henge_vm_key(code, 0) }
+        case "at":
+            let xy = arg.split(separator: " ").compactMap { Double($0) }
+            if xy.count == 2 { henge_vm_pointer_at(xy[0], xy[1]) }
+        case "tap":
+            henge_vm_mouse_button(0, 1)
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            henge_vm_mouse_button(0, 0)
         case "wait":
             try? await Task.sleep(nanoseconds: UInt64((Double(arg) ?? 0) * 1e9))
         case "type":

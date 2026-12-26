@@ -116,7 +116,7 @@ struct RootView: View {
         }
         .onChange(of: jit.attachGeneration) { JITBootstrap.prewarm() } // the built-in helper attached
         .task { // testing only: HENGE_AUTOPILOT
-            await Autopilot.run { mac in
+            await Autopilot.run(start: { mac in
                 // A session still on screen (its Mac stopped) is closed first: the same value again would start nothing.
                 if case .omarchy = running { return }
                 guard running != nil else { running = .mac(mac); return }
@@ -124,7 +124,9 @@ struct RootView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     if running == nil { running = .mac(mac) }
                 }
-            }
+            }, omarchy: { installer, source in
+                if running == nil { running = .omarchy(installer, source) }
+            })
         }
     }
 }
