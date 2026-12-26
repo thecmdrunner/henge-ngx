@@ -272,6 +272,7 @@ private struct OmarchyConsole: View {
     @AppStorage(OmarchyResources.hintsKey) private var hintsShown = 0
     @AppStorage(OmarchyResources.pointerKey) private var capturePointer = true
     @AppStorage(OmarchyResources.retinaKey) private var retina = true
+    @AppStorage(OmarchyClipboardSync.enabledKey) private var syncClipboard = true
 
     private var canHide: Bool { !session.resumeFailed && session.phase != .stopping }
     private var pointerEnabled: Bool {
@@ -320,6 +321,14 @@ private struct OmarchyConsole: View {
         }
         .onChange(of: active) { _, value in
             if !value { clipboard = false; displaySettings = false }
+        }
+        // Off while the clipboard control is open: the guest takes one transfer at a time.
+        .task(id: syncClipboard && active && session.phase == .running && !session.resumeFailed && !clipboard) {
+            guard syncClipboard, active, session.phase == .running, !session.resumeFailed, !clipboard else { return }
+            while !Task.isCancelled {
+                await OmarchyClipboardSync.device.step()
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
         .alert("Force stop Omarchy?", isPresented: $confirmingForce) {
             Button("Force Stop", role: .destructive) { session.forceStop() }
@@ -470,16 +479,53 @@ private struct OmarchyFloatingControls<Content: View>: View {
     }
 }
 
-/// No background reads. A transfer runs only while this control is visible.
+/// One transfer with Omarchy's clipboard: 1 done, 0 no answer, or the helper's error. Give text to send it, nil to fetch.
+@MainActor private func exchangeClipboard(_ text: String?) async -> (result: Int32, text: String?) {
+    let ticket = henge_vm_arch_clipboard_begin(text)
+    guard ticket != 0 else { return (OmarchyClipboard.notReady, nil) }
+    defer { henge_vm_arch_clipboard_cancel(ticket) }
+    for _ in 0..<125 where !Task.isCancelled {
+        var response: UnsafeMutablePointer<CChar>?
+        let result = henge_vm_arch_clipboard_result(ticket, &response)
+        if result == 0 {
+            try? await Task.sleep(for: .milliseconds(40))
+            continue
+        }
+        defer { free(response) }
+        return (result, response.flatMap { String(validatingUTF8: $0) })
+    }
+    return (0, nil)
+}
+
+private extension OmarchyClipboardSync {
+    static let device = OmarchyClipboardSync(
+        board: .init(changeCount: { UIPasteboard.general.changeCount },
+                     read: {
+                         let board = UIPasteboard.general
+                         guard board.hasStrings || board.hasURLs else { return nil }
+                         return board.string ?? board.url?.absoluteString
+                     },
+                     write: { UIPasteboard.general.string = $0 }),
+        exchange: { text in
+            let reply = await exchangeClipboard(text)
+            if reply.result == 1 { return .done(reply.text) }
+            return reply.result == -2 && text == nil ? .done(nil) : .unavailable
+        })
+}
+
+/// A transfer on request, and the switch for automatic sync.
 /// Sending text changes the Wayland selection without typing or pressing Return.
 private struct OmarchyClipboard: View {
+    static let notReady: Int32 = -100
     @State private var transfer: Task<Void, Never>?
     @State private var message: String?
+    @AppStorage(OmarchyClipboardSync.enabledKey) private var sync = true
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Text clipboard").font(.headline)
+            Toggle("Sync automatically", isOn: $sync)
             HStack(spacing: 12) {
                 PasteButton(payloadType: String.self) { values in
                     if let text = values.first { begin(text) }
@@ -506,44 +552,26 @@ private struct OmarchyClipboard: View {
 
     private func begin(_ text: String?) {
         guard scenePhase == .active, transfer == nil else { return }
-        if let text, text.isEmpty || text.utf8.count > 1 << 20 || text.utf8.contains(0) {
+        if let text, !OmarchyClipboardSync.canSend(text) {
             message = "Choose plain text up to 1 MiB."
             return
         }
-        let ticket = henge_vm_arch_clipboard_begin(text)
-        guard ticket != 0 else {
-            message = "Wait for the Henge menu in Omarchy, then try again."
-            return
-        }
         transfer = Task { @MainActor in
-            defer {
-                henge_vm_arch_clipboard_cancel(ticket)
-                transfer = nil
+            defer { transfer = nil }
+            let reply = await exchangeClipboard(text)
+            guard !Task.isCancelled else { return }
+            switch reply.result {
+            case 1 where text != nil:
+                message = "Ready in Omarchy. Press Ctrl‑V, or Ctrl‑Shift‑V in Terminal."
+            case 1 where reply.text != nil:
+                UIPasteboard.general.string = reply.text
+                message = "Copied from Omarchy. You can paste in another app."
+            case 0: message = "Omarchy didn’t respond. Check the Henge menu and try again."
+            case -2: message = "Copy some text in Omarchy first."
+            case -3: message = "Choose plain text up to 1 MiB."
+            case Self.notReady: message = "Wait for the Henge menu in Omarchy, then try again."
+            default: message = "Couldn’t transfer text. Try again with the Omarchy desktop open."
             }
-            for _ in 0..<125 {
-                guard !Task.isCancelled, scenePhase == .active else { return }
-                var response: UnsafeMutablePointer<CChar>?
-                let result = henge_vm_arch_clipboard_result(ticket, &response)
-                if result == 0 {
-                    try? await Task.sleep(for: .milliseconds(40))
-                    continue
-                }
-                defer { free(response) }
-                if result == 1, text != nil {
-                    message = "Ready in Omarchy. Press Ctrl‑V, or Ctrl‑Shift‑V in Terminal."
-                } else if result == 1, let response, let value = String(validatingUTF8: response) {
-                    UIPasteboard.general.string = value
-                    message = "Copied from Omarchy. You can paste in another app."
-                } else if result == -2 {
-                    message = "Copy some text in Omarchy first."
-                } else if result == -3 {
-                    message = "Choose plain text up to 1 MiB."
-                } else {
-                    message = "Couldn’t transfer text. Try again with the Omarchy desktop open."
-                }
-                return
-            }
-            message = "Omarchy didn’t respond. Check the Henge menu and try again."
         }
     }
 }

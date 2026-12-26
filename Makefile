@@ -500,6 +500,13 @@ test-arch-resources: $(B)/test_arch_resources $(B)/test_vm_lifecycle
 	$(B)/test_vm_lifecycle
 .PHONY: test-arch-resources
 
+$(B)/test_omarchy_clipboard: ios/Henge/OmarchyClipboardSync.swift tests/test_omarchy_clipboard.swift | $(B)
+	xcrun --sdk macosx swiftc $^ -o $@
+
+test-omarchy-clipboard: $(B)/test_omarchy_clipboard
+	$(B)/test_omarchy_clipboard
+.PHONY: test-omarchy-clipboard
+
 $(B)/test_arch_pointer: ios/Henge/ArchPointer.swift ios/Henge/PhysicalMouseMotion.swift tests/test_arch_pointer.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 

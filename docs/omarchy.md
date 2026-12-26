@@ -140,8 +140,12 @@ the compositor libraries may still require an [updated image or Henge build](htt
   following iPadOS.
 - **Text clipboard → Paste** places plain text from the device on the Wayland
   clipboard. Use Ctrl-V in an app or Ctrl-Shift-V in Terminal. **Copy from Omarchy**
-  takes selected clipboard text back to the device. Transfers are explicit,
+  takes selected clipboard text back to the device. Transfers
   support up to 1 MiB of UTF-8, and never run text as a command.
+- **Sync automatically**, in the same control, copies text both ways while Omarchy
+  is on screen, checking once a second. It starts on. It also carries passwords
+  copied in Omarchy to the device's clipboard. iPadOS asks before each read
+  until **Settings → Apps → henge-ngx → Paste from Other Apps** is set to Allow.
 - The **Audio output** switch applies on the next boot. It uses one ALSA
   playback stream. henge-ngx does not forward the microphone.
 - The guest uses outbound NAT and DHCP. The kernel and device tree live
