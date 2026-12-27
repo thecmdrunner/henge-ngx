@@ -63,6 +63,8 @@ enum Autopilot {
                 if line == "omarchy" { await startOmarchy(omarchy) }
                 else { await perform(line, start: start) }
             }
+            // Nobody may be there to unlock the device between one Linux and the next.
+            if !UIApplication.shared.isIdleTimerDisabled { UIApplication.shared.isIdleTimerDisabled = true }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
     }
