@@ -1,16 +1,19 @@
 import SwiftUI
 import UIKit
 
-/// Fingers act as a relative trackpad. An unlocked physical pointer maps
-/// to the desktop here. A locked one uses GameController in HardwareMouse.
+/// Fingers touch Linux's screen where they are, or act as a relative
+/// trackpad. An unlocked physical pointer maps to the desktop here. A
+/// locked one uses GameController in HardwareMouse.
 struct ArchTrackpad: UIViewRepresentable {
     let metal: Bool
     let retina: Bool
+    let touchScreen: Bool
     let reveal: () -> Void
     func makeUIView(context: Context) -> Surface { Surface() }
     func updateUIView(_ uiView: Surface, context: Context) {
         uiView.metal = metal
         uiView.retina = retina
+        uiView.touchScreen = touchScreen
         uiView.reveal = reveal
     }
 
@@ -18,6 +21,15 @@ struct ArchTrackpad: UIViewRepresentable {
         var metal = false
         var retina = false
         var reveal: (() -> Void)?
+        var touchScreen = false {
+            didSet {
+                guard touchScreen != oldValue else { return }
+                send(fingers.endAll())
+                for recognizer in trackpad { recognizer.isEnabled = !touchScreen }
+            }
+        }
+        private var fingers = ArchTouch<ObjectIdentifier>()
+        private var trackpad: [UIGestureRecognizer] = []
         private var last = CGPoint.zero
         private var fraction = CGPoint.zero
         private var dragging = false
@@ -36,6 +48,8 @@ struct ArchTrackpad: UIViewRepresentable {
             addGestureRecognizer(wheel)
             let controls = UITapGestureRecognizer(target: self, action: #selector(showControls))
             controls.numberOfTouchesRequired = 4
+            // A waiting recognizer would hold back every finger's lift.
+            controls.delaysTouchesEnded = false
             let tap = UITapGestureRecognizer(target: self, action: #selector(click))
             let secondary = UITapGestureRecognizer(target: self, action: #selector(click))
             secondary.numberOfTouchesRequired = 2
@@ -46,7 +60,8 @@ struct ArchTrackpad: UIViewRepresentable {
             scroll.maximumNumberOfTouches = 2
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(drag))
             hold.minimumPressDuration = 0.35
-            for recognizer in [controls, tap, secondary, pan, scroll, hold] as [UIGestureRecognizer] {
+            trackpad = [tap, secondary, pan, scroll, hold]
+            for recognizer in [controls] + trackpad {
                 recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
                                                 NSNumber(value: UITouch.TouchType.pencil.rawValue)]
                 addGestureRecognizer(recognizer)
@@ -63,7 +78,24 @@ struct ArchTrackpad: UIViewRepresentable {
             super.didMoveToWindow()
             if window == nil {
                 releaseDrag()
+                send(fingers.endAll())
                 HardwareMouse.shared.archButtonMask([])
+            }
+        }
+
+        private func send(_ contacts: [ArchTouch<ObjectIdentifier>.Contact]) {
+            guard !contacts.isEmpty else { return }
+            let report = contacts.map {
+                henge_touch(slot: $0.slot, phase: $0.phase.rawValue, x: $0.position.x, y: $0.position.y)
+            }
+            henge_vm_touchscreen(report, Int32(report.count))
+        }
+
+        /// The fingers and Apple Pencil among the touches, empty when they act as a trackpad.
+        private func screen(_ touches: Set<UITouch>) -> [(ObjectIdentifier, CGPoint?)] {
+            guard touchScreen else { return [] }
+            return touches.filter { $0.type == .direct || $0.type == .pencil }.map {
+                (ObjectIdentifier($0), ArchPointer.position($0.location(in: self), in: bounds, metal: metal))
             }
         }
 
@@ -97,9 +129,14 @@ struct ArchTrackpad: UIViewRepresentable {
             }
         }
 
+        // UIKit calls these once per display frame with every finger that
+        // changed, its samples since the last frame already merged. So
+        // each call is one report.
+        //
         // Hover pauses while a button is held. Always submit the exact
         // press and release positions on the same queue as the button.
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            send(fingers.began(screen(touches)))
             guard let pointer = touches.first(where: { $0.type == .indirectPointer }) else { return }
             point(at: pointer.location(in: self))
             let mask = event?.buttonMask ?? []
@@ -107,17 +144,22 @@ struct ArchTrackpad: UIViewRepresentable {
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            send(fingers.moved(screen(touches)))
             guard let pointer = touches.first(where: { $0.type == .indirectPointer }) else { return }
             point(at: pointer.location(in: self))
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            let lifted = screen(touches)
+            send(fingers.ended(lifted.map(\.0)))
+            if !lifted.isEmpty && fingers.isEmpty { StickyKeys.shared.releaseAll() }
             guard let pointer = touches.first(where: { $0.type == .indirectPointer }) else { return }
             point(at: pointer.location(in: self))
             HardwareMouse.shared.archButtonMask([])
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            send(fingers.ended(screen(touches).map(\.0)))
             if touches.contains(where: { $0.type == .indirectPointer }) {
                 HardwareMouse.shared.archButtonMask([])
             }

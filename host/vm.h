@@ -159,6 +159,14 @@ void hv_vm_scroll_pair(int id, int phase, int left, int right, int y, uint32_t t
 void hv_vm_touch_button(int down); /* the pad's full press (a click) */
 /* Put the guest pointer at x, y, each 0..1 across its screen (Mac USB tablet or Linux virtio mouse). */
 void hv_vm_pointer_at(double x, double y);
+/* The Linux guest's touchscreen (nothing on a Mac): every finger that changed, delivered as one report. slot is
+   0..HV_TOUCH_SLOTS-1 and stays with the finger, phase is HV_TOUCH_*, x and y are 0..1 across the screen. A
+   pause lifts every finger. */
+typedef struct HvVmTouch {
+    int slot, phase;
+    double x, y;
+} HvVmTouch;
+void hv_vm_touchscreen(const HvVmTouch *touches, unsigned count);
 /* For the log: the relative mouse's events queued, delivered to the guest, dropped, still waiting, and the event
    buffers the guest has posted (hv_virtio_input_counts). */
 void hv_vm_mouse_counts(uint64_t *queued, uint64_t *delivered, uint64_t *dropped, uint32_t *waiting, uint32_t *buffers);

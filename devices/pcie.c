@@ -70,10 +70,19 @@ void hv_pci_set_intx(HvPciDev *d, int level) {
     update_line(p, line);
 }
 
+/* p->dev is indexed by slot for function 0. A function 1 sits in any free entry, with its sibling's slot. */
+static HvPciDev *function_at(HvPcie *p, uint32_t bus, uint32_t slot, uint32_t fn) {
+    if (bus) return NULL;
+    if (fn == 0) return p->dev[slot] && p->dev[slot]->slot == (int)slot ? p->dev[slot] : NULL;
+    for (uint32_t i = 0; fn == 1 && i < HV_PCI_SLOTS; i++)
+        if (p->dev[i] && i != slot && p->dev[i]->slot == (int)slot) return p->dev[i];
+    return NULL;
+}
+
 static uint64_t ecam_read(void *opaque, uint64_t off, unsigned size) {
     HvPcie *p = opaque;
     uint32_t bus = (uint32_t)(off >> 20), slot = (off >> 15) & 31, fn = (off >> 12) & 7, reg = off & 0xfff;
-    HvPciDev *d = bus == 0 && fn == 0 ? p->dev[slot] : NULL;
+    HvPciDev *d = function_at(p, bus, slot, fn);
     if (!d) return size == 8 ? ~0ull : (1ull << (size * 8)) - 1;
     uint64_t v = 0;
     memcpy(&v, d->config + reg, size > 4096 - reg ? 4096 - reg : size);
@@ -85,7 +94,7 @@ static uint64_t ecam_read(void *opaque, uint64_t off, unsigned size) {
 static void ecam_write(void *opaque, uint64_t off, uint64_t v, unsigned size) {
     HvPcie *p = opaque;
     uint32_t bus = (uint32_t)(off >> 20), slot = (off >> 15) & 31, fn = (off >> 12) & 7, reg = off & 0xfff;
-    HvPciDev *d = bus == 0 && fn == 0 ? p->dev[slot] : NULL;
+    HvPciDev *d = function_at(p, bus, slot, fn);
     if (!d) return;
     uint16_t old_cmd = get16(d->config + PCI_COMMAND);
     for (unsigned i = 0; i < size && reg + i < 256; i++) {
@@ -142,6 +151,13 @@ int hv_pcie_attach(HvPcie *p, HvPciDev *d) {
         return s;
     }
     return -1;
+}
+
+int hv_pcie_attach_beside(HvPcie *p, HvPciDev *d, HvPciDev *first) {
+    if (hv_pcie_attach(p, d) < 0) return -1;
+    d->slot = first->slot;
+    first->config[0x0e] |= 0x80; /* multi-function: the guest looks past function 0 */
+    return d->slot;
 }
 
 HvPcie *hv_pcie_create(HvMachine *m, HvGic *gic, uint64_t ecam_pa, uint64_t ecam_size, uint64_t mmio_pa,

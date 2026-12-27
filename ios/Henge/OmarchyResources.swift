@@ -7,6 +7,7 @@ struct OmarchyResources: Equatable, Sendable {
     static let soundKey = "henge.omarchy.audio"
     static let retinaKey = "henge.omarchy.retina"
     static let pointerKey = "henge.omarchy.capturePointer"
+    static let touchKey = "henge.omarchy.touchScreen"
     static let hintsKey = "henge.omarchy.controlHints"
 
     static let memoryChoices = 2...16

@@ -507,7 +507,7 @@ test-omarchy-clipboard: $(B)/test_omarchy_clipboard
 	$(B)/test_omarchy_clipboard
 .PHONY: test-omarchy-clipboard
 
-$(B)/test_arch_pointer: ios/Henge/ArchPointer.swift ios/Henge/PhysicalMouseMotion.swift tests/test_arch_pointer.swift | $(B)
+$(B)/test_arch_pointer: ios/Henge/ArchPointer.swift ios/Henge/ArchTouch.swift ios/Henge/PhysicalMouseMotion.swift tests/test_arch_pointer.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 
 $(B)/test_physical_mouse_buttons: ios/Henge/PhysicalMouseButtons.swift tests/test_physical_mouse_buttons.swift | $(B)

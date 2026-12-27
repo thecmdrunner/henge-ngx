@@ -7,7 +7,7 @@
 
 /* A PCIe host bridge like QEMU's gpex, as vmapple uses it: ECAM config space,
    one MMIO window, legacy INTx on four SPIs (no MSI: vmapple has no ITS).
-   Bus 0, function 0 only. */
+   Bus 0 only, and function 0 except for hv_pcie_attach_beside. */
 #define HV_PCI_SLOTS 32
 
 struct HvPcie;
@@ -42,6 +42,9 @@ void hv_pci_init(HvPciDev *d, uint16_t vendor, uint16_t device, uint32_t class_r
                  uint16_t sub_id);
 void hv_pci_add_bar(HvPciDev *d, int bar, uint64_t size, int is64);
 int hv_pcie_attach(HvPcie *p, HvPciDev *d); /* returns the slot, or -1 */
+/* Function 1 of a device already there, on the same interrupt line. The Linux guest's installed device tree
+   routes slots 1 to 6 and all of them are taken, so one more slot would have no interrupt. */
+int hv_pcie_attach_beside(HvPcie *p, HvPciDev *d, HvPciDev *first);
 uint64_t hv_pci_bar_addr(HvPciDev *d, int bar);
 void hv_pci_set_intx(HvPciDev *d, int level);
 

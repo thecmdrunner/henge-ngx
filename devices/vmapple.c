@@ -240,6 +240,7 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_xhci_poll(b->usb);
     hv_virtio_input_poll(b->keyboard);
     hv_virtio_input_poll(b->mouse);
+    if (b->touch) hv_virtio_input_poll(&b->touch->in);
     hv_virtio_snd_poll(b->snd);
     if (b->linux_guest && b->snd && b->snd->running) {
         /* Bound audio latency even during a route change or when the
@@ -374,7 +375,9 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
         }
         if (!cfg->omit_sound_device && !getenv("HV_NO_SOUND")) b->snd = hv_virtio_snd_create(m, b->pcie);
         if (b->snd) b->snd->alsa_delay = 1;
-        return b->root_blk && b->net && b->keyboard && b->mouse ? 0 : -1;
+        /* Last, so the devices before it keep their slots and Linux keeps their names. */
+        b->touch = hv_virtio_touch_create(m, b->pcie, b->mouse);
+        return b->root_blk && b->net && b->keyboard && b->mouse && b->touch ? 0 : -1;
     }
     hv_machine_add_mmio(m, VMAPPLE_GIC_MSI, 0x10000, b, gic_msi_read, gic_msi_write, "gic-msi");
     b->gpio = hv_pl061_create(m, b->gic, VMAPPLE_GPIO, 32 + VMAPPLE_IRQ_GPIO);
@@ -530,6 +533,7 @@ void hv_vmapple_destroy(HvVmapple *b) {
     free(b->power);
     if (b->keyboard) { pthread_mutex_destroy(&b->keyboard->mu); free(b->keyboard); }
     if (b->mouse) { pthread_mutex_destroy(&b->mouse->mu); free(b->mouse); }
+    if (b->touch) { pthread_mutex_destroy(&b->touch->in.mu); free(b->touch); }
     if (b->usb) { pthread_mutex_destroy(&b->usb->mu); free(b->usb); }
     if (b->gic) { pthread_mutex_destroy(&b->gic->mu); free(b->gic); }
     free(b->net);

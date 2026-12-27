@@ -448,8 +448,7 @@ static void setup_queue(uint64_t bar, uint64_t qr, unsigned q) {
     wr16(bar + 0x1c, 1);
 }
 
-static uint64_t setup_virtio_features(int slot, uint64_t bar, uint64_t ring, uint32_t low) {
-    uint64_t cfg = VMAPPLE_PCIE_ECAM + ((uint64_t)slot << 15);
+static uint64_t setup_virtio_at(uint64_t cfg, uint64_t bar, uint64_t ring, uint32_t low) {
     wr32(cfg + 0x20, 0xffffffff);
     check("BAR4 size 16 KB, 64-bit", rd32(cfg + 0x20), 0xffffc004);
     wr32(cfg + 0x20, (uint32_t)bar);
@@ -476,6 +475,10 @@ static uint64_t setup_virtio_features(int slot, uint64_t bar, uint64_t ring, uin
     for (int q = 0; q < 2; q++) setup_queue(bar, ring + (uint64_t)q * 0x4000, q);
     wr8(bar + 0x14, 1 | 2 | 8 | 4);
     return ring;
+}
+
+static uint64_t setup_virtio_features(int slot, uint64_t bar, uint64_t ring, uint32_t low) {
+    return setup_virtio_at(VMAPPLE_PCIE_ECAM + ((uint64_t)slot << 15), bar, ring, low);
 }
 
 static uint64_t setup_virtio(int slot, uint64_t bar, uint64_t ring) {
@@ -1266,6 +1269,123 @@ static void test_mouse_report(void) {
     mouse->head = mouse->tail;
     test_scroll_memory();
     test_wheel_trace(mouse, q);
+    rd8(bar + 0x1000);
+}
+
+/* What Linux reads from the touchscreen, compared event for event. */
+static void touch_events(HvVirtioTouch *t, uint64_t q, const char *what, const HvInputEvent *want, unsigned n) {
+    uint64_t data = q + 0x8000;
+    uint16_t before = used_idx(q);
+    unsigned waiting = t->in.tail - t->in.head;
+    memset(ram(data), 0xee, 16 * 8);
+    for (unsigned i = 0; i < n && i < 16; i++) offer(q, (uint16_t)i);
+    hv_virtio_input_poll(&t->in);
+    check(what, waiting == n && (uint16_t)(used_idx(q) - before) == n && !memcmp(ram(data), want, n * sizeof *want), 1);
+}
+
+#define ABS(code, value) {HV_EV_ABS, HV_ABS_##code, (uint32_t)(value)}
+#define TOUCHING(value) {HV_EV_KEY, HV_BTN_TOUCH, value}
+#define SYN {HV_EV_SYN, 0, 0}
+#define EVENTS(t, q, what, ...) do { \
+    const HvInputEvent want[] = {__VA_ARGS__}; \
+    touch_events(t, q, what, want, sizeof want / sizeof want[0]); \
+} while (0)
+
+static void test_touchscreen(void) {
+    uint64_t mouse = VMAPPLE_PCIE_ECAM + ((uint64_t)board.mouse->vio.pci.slot << 15), cfg = mouse + 0x1000;
+    check("the Mac has no touchscreen", board.touch == NULL && rd32(cfg) == UINT32_MAX && !rd8(mouse + 0x0e), 1);
+    HvVirtioTouch *t = hv_virtio_touch_create(&m, board.pcie, board.mouse);
+    HvVirtio *v = &t->in.vio;
+    int line = board.pcie->intx_base + board.mouse->vio.pci.slot;
+    check("touchscreen is function 1 of the mouse's slot", rd32(cfg), 0x10521af4);
+    if (rd32(cfg) != 0x10521af4) return;
+    check("the mouse stays function 0", rd32(mouse), 0x10521af4);
+    check("the guest is told to look past function 0", rd8(mouse + 0x0e), 0x80);
+    check("no function 2", rd32(mouse + 0x2000), UINT32_MAX);
+    for (int s = 0; s < HV_PCI_SLOTS; s++)
+        if (board.pcie->dev[s] == &v->pci)
+            check("nor a slot of its own", rd32(VMAPPLE_PCIE_ECAM + ((uint64_t)s << 15)), UINT32_MAX);
+
+    /* The questions Linux 6.12's virtio_input driver asks, through the registers it uses. */
+    uint64_t bar = VMAPPLE_PCIE_MMIO + 0x800000;
+    uint64_t q = setup_virtio_at(cfg, bar, VMAPPLE_MEM + 0x1600000, 0);
+#define ASK(select, subsel) (wr8(bar + 0x2000, select), wr8(bar + 0x2001, subsel), rd8(bar + 0x2002))
+    char name[32] = {0};
+    unsigned size = ASK(0x01, 0);
+    for (unsigned i = 0; i < size && i < sizeof name - 1; i++) name[i] = (char)rd8(bar + 0x2008 + i);
+    check("touchscreen name", strcmp(name, "HengeVM Touchscreen"), 0);
+    check("direct, not a pointer", ASK(0x10, 0) == 1 && rd8(bar + 0x2008) == 2, 1);
+    check("no relative axes", ASK(0x11, HV_EV_REL), 0);
+    check("one button", ASK(0x11, HV_EV_KEY), 42);
+    unsigned keys = 0;
+    for (unsigned i = 0; i < 42; i++) keys += (unsigned)__builtin_popcount(rd8(bar + 0x2008 + i));
+    check("which is BTN_TOUCH", keys == 1 && rd8(bar + 0x2008 + 41) == 1 << 2, 1);
+    check("multi-touch axes", ASK(0x11, HV_EV_ABS), 8);
+    check("X, Y, slot, position and tracking ID", rd8(bar + 0x2008) == 3 && rd8(bar + 0x200d) == 0x80 &&
+          rd8(bar + 0x200e) == 0x60 && rd8(bar + 0x200f) == 2 && !rd32(bar + 0x2009), 1);
+    const struct { uint8_t axis; uint32_t max, per_mm; } axes[] = {
+        {HV_ABS_X, 0xfffff, 3956}, {HV_ABS_Y, 0xfffff, 5269}, {HV_ABS_MT_POSITION_X, 0xfffff, 3956},
+        {HV_ABS_MT_POSITION_Y, 0xfffff, 5269}, {HV_ABS_MT_SLOT, 9, 0}, {HV_ABS_MT_TRACKING_ID, 65535, 0}
+    };
+    for (unsigned i = 0; i < sizeof axes / sizeof axes[0]; i++)
+        check("axis range and units per millimetre", ASK(0x12, axes[i].axis) == 20 && !rd32(bar + 0x2008) &&
+              rd32(bar + 0x200c) == axes[i].max && !rd32(bar + 0x2010) && !rd32(bar + 0x2014) &&
+              rd32(bar + 0x2018) == axes[i].per_mm, 1);
+    check("no other axis", ASK(0x12, 0x30), 0);
+#undef ASK
+
+    for (int i = 0; i < 16; i++) put_desc(q, i, q + 0x8000 + 8 * i, 8, 2, 0);
+    hv_virtio_touch_report(t, &(HvTouchContact){3, HV_TOUCH_DOWN, 100, 200}, 1);
+    EVENTS(t, q, "a tap lands", ABS(MT_SLOT, 3), ABS(MT_TRACKING_ID, 1), ABS(MT_POSITION_X, 100),
+           ABS(MT_POSITION_Y, 200), TOUCHING(1), ABS(X, 100), ABS(Y, 200), SYN);
+    check("touch raises the mouse's interrupt line", board.gic->level[line], 1);
+    rd8(bar + 0x1000);
+    check("which reading its own status lowers", board.gic->level[line], 0);
+    hv_virtio_touch_report(t, &(HvTouchContact){3, HV_TOUCH_UP, 0, 0}, 1);
+    EVENTS(t, q, "and lifts", ABS(MT_SLOT, 3), ABS(MT_TRACKING_ID, -1), TOUCHING(0), SYN);
+
+    hv_virtio_touch_report(t, (HvTouchContact[]){{0, HV_TOUCH_DOWN, 10, 11}, {1, HV_TOUCH_DOWN, 20, 21}}, 2);
+    EVENTS(t, q, "two fingers land in one report", ABS(MT_SLOT, 0), ABS(MT_TRACKING_ID, 2),
+           ABS(MT_POSITION_X, 10), ABS(MT_POSITION_Y, 11), ABS(MT_SLOT, 1), ABS(MT_TRACKING_ID, 3),
+           ABS(MT_POSITION_X, 20), ABS(MT_POSITION_Y, 21), TOUCHING(1), ABS(X, 10), ABS(Y, 11), SYN);
+    hv_virtio_touch_report(t, (HvTouchContact[]){{0, HV_TOUCH_MOVE, 12, 13}, {1, HV_TOUCH_MOVE, 22, 23}}, 2);
+    EVENTS(t, q, "and move together", ABS(MT_SLOT, 0), ABS(MT_POSITION_X, 12), ABS(MT_POSITION_Y, 13), ABS(MT_SLOT, 1),
+           ABS(MT_POSITION_X, 22), ABS(MT_POSITION_Y, 23), ABS(X, 12), ABS(Y, 13), SYN);
+    hv_virtio_touch_report(t, &(HvTouchContact){0, HV_TOUCH_UP, 0, 0}, 1);
+    EVENTS(t, q, "one lifts, the single touch follows the other", ABS(MT_SLOT, 0), ABS(MT_TRACKING_ID, -1), ABS(X, 22), ABS(Y, 23), SYN);
+    hv_virtio_touch_report(t, (HvTouchContact[]){{0, HV_TOUCH_MOVE, 1, 1}, {0, HV_TOUCH_UP, 0, 0}, {10, HV_TOUCH_DOWN, 1, 1}, {-1, HV_TOUCH_DOWN, 1, 1}}, 4);
+    check("nothing for a lifted finger or a slot that is not there", t->in.tail - t->in.head, 0);
+    hv_virtio_touch_lift_all(t);
+    EVENTS(t, q, "a cancelled touch lifts what is still down", ABS(MT_SLOT, 1), ABS(MT_TRACKING_ID, -1), TOUCHING(0), SYN);
+    hv_virtio_touch_lift_all(t);
+    check("nothing left to lift", t->in.tail - t->in.head, 0);
+    hv_virtio_touch_report(t, &(HvTouchContact){1, HV_TOUCH_DOWN, 5, 6}, 1);
+    EVENTS(t, q, "the slot takes the next finger", ABS(MT_SLOT, 1), ABS(MT_TRACKING_ID, 4),
+           ABS(MT_POSITION_X, 5), ABS(MT_POSITION_Y, 6), TOUCHING(1), ABS(X, 5), ABS(Y, 6), SYN);
+
+    /* Linux stops reading with a finger down that then lifts: neither the lift nor half a report may go missing. */
+    hv_virtio_touch_report(t, &(HvTouchContact){1, HV_TOUCH_UP, 0, 0}, 1);
+    uint32_t whole = 0;
+    for (uint32_t i = 0; !t->in.dropped && i < HV_VINPUT_RING; i++) {
+        whole = t->in.tail - t->in.head;
+        hv_virtio_touch_report(t, &(HvTouchContact){2, i ? HV_TOUCH_MOVE : HV_TOUCH_DOWN, i, i}, 1);
+    }
+    check("the ring drops all that waits", t->in.dropped, whole);
+    check("and only when a report might not fit", whole > HV_VINPUT_RING - 50 && whole <= HV_VINPUT_RING, 1);
+    check("a full ring lifts every slot", t->in.tail - t->in.head, 2 * HV_TOUCH_SLOTS + 2);
+    const HvInputEvent *e = &t->in.ring[t->in.head % HV_VINPUT_RING];
+    int lifted = 1;
+    for (unsigned i = 0; i < HV_TOUCH_SLOTS; i++) {
+        HvInputEvent want[] = {ABS(MT_SLOT, i), ABS(MT_TRACKING_ID, -1)};
+        for (unsigned k = 0; k < 2; k++) lifted &= !memcmp(&t->in.ring[(t->in.head + 2 * i + k) % HV_VINPUT_RING], &want[k], sizeof *e);
+    }
+    check("each of them", lifted, 1);
+    hv_virtio_touch_report(t, &(HvTouchContact){2, HV_TOUCH_MOVE, 9, 9}, 1);
+    check("a finger from before stays lifted", t->in.tail - t->in.head, 2 * HV_TOUCH_SLOTS + 2);
+    t->in.head = t->in.tail;
+    hv_virtio_touch_report(t, &(HvTouchContact){2, HV_TOUCH_DOWN, 7, 8}, 1);
+    EVENTS(t, q, "and touches again when it lands", ABS(MT_SLOT, 2), ABS(MT_TRACKING_ID, 6),
+           ABS(MT_POSITION_X, 7), ABS(MT_POSITION_Y, 8), TOUCHING(1), ABS(X, 7), ABS(Y, 8), SYN);
     rd8(bar + 0x1000);
 }
 
@@ -2129,6 +2249,7 @@ int main(void) {
     test_virtio_fs(share);
     test_virtio_net();
     test_mouse_report();
+    test_touchscreen();
     test_virtio_balloon();
     test_virtio_power();
     test_aes();

@@ -816,6 +816,18 @@ void henge_vm_pointer_at(double x, double y) {
     hv_vm_pointer_at(x, y);
     pthread_rwlock_unlock(&api_lock);
 }
+void henge_vm_touchscreen(const henge_touch *touches, int count) {
+    HvVmTouch out[HV_TOUCH_SLOTS];
+    int n = count < HV_TOUCH_SLOTS ? count : HV_TOUCH_SLOTS, landed = 0;
+    if (n <= 0 || !lock_input()) return;
+    for (int i = 0; i < n; i++) {
+        out[i] = (HvVmTouch){touches[i].slot, touches[i].phase, touches[i].x, touches[i].y};
+        landed |= touches[i].phase == HV_TOUCH_DOWN;
+    }
+    if (landed) atomic_fetch_add_explicit(&press_serial, 1, memory_order_relaxed);
+    hv_vm_touchscreen(out, (unsigned)n);
+    pthread_rwlock_unlock(&api_lock);
+}
 void henge_vm_mouse_counts(uint64_t *queued, uint64_t *delivered, uint64_t *dropped, uint32_t *waiting, uint32_t *buffers) {
     *queued = *delivered = *dropped = 0;
     *waiting = *buffers = 0;

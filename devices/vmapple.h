@@ -120,6 +120,7 @@ typedef struct HvVmapple {
     HvArchVideo *arch_video;
     HvArchLink *arch_link;
     HvArchVulkan *arch_vulkan;
+    HvVirtioTouch *touch;
 } HvVmapple;
 
 /* Builds the machine around m and cfg->nr_cpus CPUs (cpus is an array of them). Disks may be NULL (no device then).

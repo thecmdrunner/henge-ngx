@@ -16,8 +16,56 @@
 #define CFG_EV_BITS 0x11
 #define CFG_ABS_INFO 0x12
 
+#define HV_TOUCH_LAST_ID 65535
+
 static void set_bit(uint8_t *bits, unsigned n) {
     bits[n / 8] |= (uint8_t)(1u << (n % 8));
+}
+
+/* The touchscreen's answers. The axes' resolution gives libinput the screen's size in millimetres. */
+static uint32_t answer_touch(uint8_t select, uint8_t subsel, uint8_t *data) {
+    static const char name[] = "HengeVM Touchscreen";
+    static const uint16_t ids[4] = {0x06, 0x0627, 3, 1};
+    if (select == CFG_ID_NAME) {
+        memcpy(data, name, sizeof name - 1);
+        return sizeof name - 1;
+    }
+    if (select == CFG_ID_SERIAL) {
+        data[0] = '0';
+        return 1;
+    }
+    if (select == CFG_ID_DEVIDS) {
+        memcpy(data, ids, sizeof ids);
+        return sizeof ids;
+    }
+    if (select == CFG_PROP_BITS) {
+        data[0] = 1 << 1; /* INPUT_PROP_DIRECT */
+        return 1;
+    }
+    if (select == CFG_EV_BITS && subsel == HV_EV_KEY) {
+        set_bit(data, HV_BTN_TOUCH);
+        return HV_BTN_TOUCH / 8 + 1;
+    }
+    uint32_t axis[5] = {0}; /* min, max, fuzz, flat, units per mm */
+    switch (subsel) {
+    case HV_ABS_X:
+    case HV_ABS_MT_POSITION_X: axis[1] = HV_ABS_MAX, axis[4] = HV_ABS_MAX / HV_TOUCH_WIDTH_MM; break;
+    case HV_ABS_Y:
+    case HV_ABS_MT_POSITION_Y: axis[1] = HV_ABS_MAX, axis[4] = HV_ABS_MAX / HV_TOUCH_HEIGHT_MM; break;
+    case HV_ABS_MT_SLOT: axis[1] = HV_TOUCH_SLOTS - 1; break;
+    case HV_ABS_MT_TRACKING_ID: axis[1] = HV_TOUCH_LAST_ID; break;
+    }
+    if (select == CFG_ABS_INFO && axis[1]) {
+        memcpy(data, axis, sizeof axis);
+        return sizeof axis;
+    }
+    if (select == CFG_EV_BITS && subsel == HV_EV_ABS) {
+        static const uint8_t axes[] = {HV_ABS_X, HV_ABS_Y, HV_ABS_MT_SLOT, HV_ABS_MT_POSITION_X, HV_ABS_MT_POSITION_Y,
+                                       HV_ABS_MT_TRACKING_ID};
+        for (unsigned i = 0; i < sizeof axes; i++) set_bit(data, axes[i]);
+        return HV_ABS_MT_TRACKING_ID / 8 + 1;
+    }
+    return 0;
 }
 
 /* Answer a query: fill size and data for the current select/subsel. */
@@ -28,7 +76,8 @@ static void answer(HvVirtioInput *d) {
     memset(c + 2, 0, 6 + 128);
     uint32_t size = 0;
     int kbd = d->kind == HV_VINPUT_KEYBOARD;
-    switch (select) {
+    if (d->kind == HV_VINPUT_LINUX_TOUCH) size = answer_touch(select, subsel, data);
+    else switch (select) {
     case CFG_ID_NAME: {
         const char *name = kbd ? "HengeVM Keyboard" : "HengeVM Mouse";
         size = (uint32_t)strlen(name);
@@ -235,8 +284,92 @@ void hv_virtio_input_counts(HvVirtioInput *d, uint64_t *queued, uint64_t *delive
     pthread_mutex_unlock(&d->mu);
 }
 
-HvVirtioInput *hv_virtio_input_create(HvMachine *m, HvPcie *bus, int kind) {
-    HvVirtioInput *d = calloc(1, sizeof *d);
+/* The most one report can hold: a landing finger in every slot, BTN_TOUCH, ABS_X, ABS_Y and SYN_REPORT. */
+#define TOUCH_REPORT (4 * HV_TOUCH_SLOTS + 4)
+
+typedef struct TouchReport {
+    HvInputEvent ev[TOUCH_REPORT];
+    unsigned n;
+} TouchReport;
+
+static void add(TouchReport *r, uint16_t type, uint16_t code, int32_t value) {
+    r->ev[r->n++] = (HvInputEvent){type, code, (uint32_t)value};
+}
+
+static void add_contact(HvVirtioTouch *t, TouchReport *r, const HvTouchContact *c) {
+    if (c->slot < 0 || c->slot >= HV_TOUCH_SLOTS) return;
+    int landing = c->phase == HV_TOUCH_DOWN && !t->slot[c->slot].id;
+    if (!landing && !t->slot[c->slot].id) return;
+    add(r, HV_EV_ABS, HV_ABS_MT_SLOT, c->slot);
+    if (c->phase == HV_TOUCH_UP) {
+        add(r, HV_EV_ABS, HV_ABS_MT_TRACKING_ID, -1);
+        t->slot[c->slot].id = 0;
+        return;
+    }
+    if (landing) {
+        t->last_id = t->last_id % HV_TOUCH_LAST_ID + 1;
+        t->slot[c->slot].id = t->last_id;
+        add(r, HV_EV_ABS, HV_ABS_MT_TRACKING_ID, t->last_id);
+    }
+    t->slot[c->slot].x = c->x, t->slot[c->slot].y = c->y;
+    add(r, HV_EV_ABS, HV_ABS_MT_POSITION_X, (int32_t)c->x);
+    add(r, HV_EV_ABS, HV_ABS_MT_POSITION_Y, (int32_t)c->y);
+}
+
+/* Finish the report with the single touch and queue it. The caller made room. */
+static void queue_touch(HvVirtioTouch *t, TouchReport *r) {
+    if (!r->n) return;
+    int was = t->pointer;
+    if (was < 0 || !t->slot[was].id) {
+        t->pointer = -1;
+        for (int i = 0; i < HV_TOUCH_SLOTS && t->pointer < 0; i++)
+            if (t->slot[i].id) t->pointer = i;
+    }
+    if ((was < 0) != (t->pointer < 0)) add(r, HV_EV_KEY, HV_BTN_TOUCH, t->pointer >= 0);
+    if (t->pointer >= 0) {
+        add(r, HV_EV_ABS, HV_ABS_X, (int32_t)t->slot[t->pointer].x);
+        add(r, HV_EV_ABS, HV_ABS_Y, (int32_t)t->slot[t->pointer].y);
+    }
+    add(r, HV_EV_SYN, 0, 0);
+    HvVirtioInput *d = &t->in;
+    for (unsigned i = 0; i < r->n; i++) d->ring[d->tail++ % HV_VINPUT_RING] = r->ev[i];
+    d->queued += r->n;
+}
+
+/* The next report must fit whole. If it might not, Linux has stopped reading: drop what waits, and lift every slot,
+   as a lift may be among what was dropped. Linux ignores the ones it has no finger in. */
+static void make_room(HvVirtioTouch *t) {
+    HvVirtioInput *d = &t->in;
+    if (HV_VINPUT_RING - (d->tail - d->head) >= TOUCH_REPORT) return;
+    d->dropped += d->tail - d->head;
+    d->head = d->tail;
+    TouchReport r = {.n = 0};
+    for (int i = 0; i < HV_TOUCH_SLOTS; i++) {
+        t->slot[i].id = -1;
+        add_contact(t, &r, &(HvTouchContact){.slot = i, .phase = HV_TOUCH_UP});
+    }
+    t->pointer = 0;
+    queue_touch(t, &r);
+}
+
+void hv_virtio_touch_report(HvVirtioTouch *t, const HvTouchContact *contacts, unsigned count) {
+    if (!t) return;
+    TouchReport r = {.n = 0};
+    pthread_mutex_lock(&t->in.mu);
+    make_room(t);
+    for (unsigned i = 0; i < count && i < HV_TOUCH_SLOTS; i++) add_contact(t, &r, &contacts[i]);
+    queue_touch(t, &r);
+    pthread_mutex_unlock(&t->in.mu);
+    hv_machine_wake(t->in.vio.m);
+}
+
+void hv_virtio_touch_lift_all(HvVirtioTouch *t) {
+    HvTouchContact all[HV_TOUCH_SLOTS];
+    for (int i = 0; i < HV_TOUCH_SLOTS; i++) all[i] = (HvTouchContact){.slot = i, .phase = HV_TOUCH_UP};
+    hv_virtio_touch_report(t, all, HV_TOUCH_SLOTS);
+}
+
+static void init(HvVirtioInput *d, HvMachine *m, int kind) {
     HvVirtio *v = &d->vio;
     hv_virtio_init(v, m, 18, 0x098000, 2, 0); /* input device, "other" subclass */
     v->dev = d;
@@ -246,6 +379,19 @@ HvVirtioInput *hv_virtio_input_create(HvMachine *m, HvPcie *bus, int kind) {
     d->kind = kind;
     pthread_mutex_init(&d->mu, NULL);
     answer(d);
-    hv_pcie_attach(bus, &v->pci);
+}
+
+HvVirtioInput *hv_virtio_input_create(HvMachine *m, HvPcie *bus, int kind) {
+    HvVirtioInput *d = calloc(1, sizeof *d);
+    init(d, m, kind);
+    hv_pcie_attach(bus, &d->vio.pci);
     return d;
+}
+
+HvVirtioTouch *hv_virtio_touch_create(HvMachine *m, HvPcie *bus, HvVirtioInput *mouse) {
+    HvVirtioTouch *t = calloc(1, sizeof *t);
+    init(&t->in, m, HV_VINPUT_LINUX_TOUCH);
+    t->pointer = -1;
+    hv_pcie_attach_beside(bus, &t->in.vio.pci, &mouse->vio.pci);
+    return t;
 }

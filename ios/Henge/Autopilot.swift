@@ -27,6 +27,9 @@ import UIKit
 ///   omarchy-set MEM CPUS   Omarchy's memory (GB) and CPUs for its next start
 ///   chord CODE CODE…   Linux key codes held together (125 is Super, 42 Shift, 57 Space, 28 Return)
 ///   at X Y             the Linux pointer to a fraction of the screen (0 to 1); tap: a click where it is
+///   touch X Y          a finger's tap on the Linux touchscreen, as a fraction of the screen (0 to 1)
+///   swipe X1 Y1 X2 Y2 MS [FINGERS]   fingers (1 to 10, side by side) sliding that far in MS milliseconds
+///   pinch X Y FROM TO MS   two fingers around X Y, their distance going from FROM to TO (fractions of the width)
 /// Each command is written to henge.log as it runs, so the log has the timeline.
 enum Autopilot {
     private static let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -78,6 +81,23 @@ enum Autopilot {
         open(installer, nil)
     }
 
+    /// Fingers on the Linux touchscreen, 60 reports a second. `at` places them for each fraction of the time, 0 to 1.
+    @MainActor private static func touch(milliseconds: Double, at: (Double) -> [CGPoint]) async {
+        func send(_ phase: ArchTouch<Int>.Phase, _ points: [CGPoint]) {
+            let report = points.enumerated().map {
+                henge_touch(slot: Int32($0.offset), phase: phase.rawValue, x: $0.element.x, y: $0.element.y)
+            }
+            henge_vm_touchscreen(report, Int32(report.count))
+        }
+        send(.down, at(0))
+        let steps = Int(min(max(milliseconds, 0), 60_000) / 1000 * 60) + 1
+        for step in 1...steps {
+            try? await Task.sleep(nanoseconds: 16_666_667)
+            send(.move, at(Double(step) / Double(steps)))
+        }
+        send(.up, at(1))
+    }
+
     @MainActor private static func perform(_ line: String, start: (VirtualMac) -> Void) async {
         let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
         let arg = parts.count > 1 ? parts[1] : ""
@@ -113,6 +133,30 @@ enum Autopilot {
             henge_vm_mouse_button(0, 1)
             try? await Task.sleep(nanoseconds: 80_000_000)
             henge_vm_mouse_button(0, 0)
+        case "touch":
+            let v = arg.split(separator: " ").compactMap { Double($0) }
+            guard v.count == 2 else { HengeLog.log("autopilot", "touch wants X Y"); return }
+            await touch(milliseconds: 80) { _ in [CGPoint(x: v[0], y: v[1])] }
+        case "swipe":
+            let v = arg.split(separator: " ").compactMap { Double($0) }
+            let fingers = v.count == 6 ? v[5] : 1
+            guard v.count == 5 || v.count == 6, (1...10).contains(fingers) else {
+                HengeLog.log("autopilot", "swipe wants X1 Y1 X2 Y2 MS [FINGERS]")
+                return
+            }
+            await touch(milliseconds: v[4]) { t in
+                (0..<Int(fingers)).map { i in
+                    CGPoint(x: v[0] + (v[2] - v[0]) * t + (Double(i) - (Double(Int(fingers)) - 1) / 2) * 0.06,
+                            y: v[1] + (v[3] - v[1]) * t)
+                }
+            }
+        case "pinch":
+            let v = arg.split(separator: " ").compactMap { Double($0) }
+            guard v.count == 5 else { HengeLog.log("autopilot", "pinch wants X Y FROM TO MS"); return }
+            await touch(milliseconds: v[4]) { t in
+                let half = (v[2] + (v[3] - v[2]) * t) / 2
+                return [CGPoint(x: v[0] - half, y: v[1]), CGPoint(x: v[0] + half, y: v[1])]
+            }
         case "wait":
             try? await Task.sleep(nanoseconds: UInt64((Double(arg) ?? 0) * 1e9))
         case "type":

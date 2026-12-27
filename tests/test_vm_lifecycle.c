@@ -131,6 +131,51 @@ static void check_arch_mouse(void) {
     pthread_mutex_unlock(&mouse->mu);
 }
 
+/* Fingers through the app's own bridge. The test kernel reads nothing, so the ring keeps every report. */
+static void check_arch_touch(void) {
+    HvVmapple *b = hv_vm_board();
+    check("Omarchy touchscreen present", b->touch && b->touch->in.kind == HV_VINPUT_LINUX_TOUCH);
+    if (!b->touch) return;
+    /* tools/arch/henge.dts routes the interrupts of slots 1 to 6, and an installed tree cannot be changed. */
+    const HvVirtio *devices[] = {&b->root_blk->vio, &b->net->vio, &b->keyboard->vio, &b->mouse->vio, &b->snd->vio};
+    for (int i = 0; i < 5; i++) check("Omarchy devices keep their slots", devices[i]->pci.slot == i + 1);
+    check("the touchscreen takes no slot", b->touch->in.vio.pci.slot == b->mouse->vio.pci.slot);
+    henge_touch pair[] = {{0, 0, 0, 1}, {1, 0, .5, .75}};
+    henge_vm_touchscreen(pair, 2);
+    henge_vm_touchscreen(&(henge_touch){0, 1, NAN, .5}, 1);
+    henge_vm_touchscreen(pair, 0);
+    henge_vm_touchscreen(&(henge_touch){1, 1, 2, -1}, 1);
+    henge_vm_touchscreen(&(henge_touch){1, 2, NAN, NAN}, 1);
+    const uint32_t x = (HV_ABS_MAX + 1) / 2, y = 3 * (HV_ABS_MAX + 1) / 4, up = (uint32_t)-1;
+    const HvInputEvent expected[] = {
+        {HV_EV_ABS, HV_ABS_MT_SLOT, 0}, {HV_EV_ABS, HV_ABS_MT_TRACKING_ID, 1},
+        {HV_EV_ABS, HV_ABS_MT_POSITION_X, 0}, {HV_EV_ABS, HV_ABS_MT_POSITION_Y, HV_ABS_MAX},
+        {HV_EV_ABS, HV_ABS_MT_SLOT, 1}, {HV_EV_ABS, HV_ABS_MT_TRACKING_ID, 2},
+        {HV_EV_ABS, HV_ABS_MT_POSITION_X, x}, {HV_EV_ABS, HV_ABS_MT_POSITION_Y, y},
+        {HV_EV_KEY, HV_BTN_TOUCH, 1}, {HV_EV_ABS, HV_ABS_X, 0}, {HV_EV_ABS, HV_ABS_Y, HV_ABS_MAX}, {HV_EV_SYN, 0, 0},
+        {HV_EV_ABS, HV_ABS_MT_SLOT, 1}, {HV_EV_ABS, HV_ABS_MT_POSITION_X, HV_ABS_MAX}, {HV_EV_ABS, HV_ABS_MT_POSITION_Y, 0},
+        {HV_EV_ABS, HV_ABS_X, 0}, {HV_EV_ABS, HV_ABS_Y, HV_ABS_MAX}, {HV_EV_SYN, 0, 0},
+        {HV_EV_ABS, HV_ABS_MT_SLOT, 1}, {HV_EV_ABS, HV_ABS_MT_TRACKING_ID, up},
+        {HV_EV_ABS, HV_ABS_X, 0}, {HV_EV_ABS, HV_ABS_Y, HV_ABS_MAX}, {HV_EV_SYN, 0, 0}
+    };
+    check("fingers reach Linux as whole multi-touch reports", b->touch->in.tail == sizeof expected / sizeof expected[0] &&
+          !memcmp(b->touch->in.ring, expected, sizeof expected));
+}
+
+/* After check_arch_touch left finger 0 down. */
+static void check_arch_touch_paused(void) {
+    HvVirtioTouch *t = hv_vm_board()->touch;
+    if (!t) return;
+    const HvInputEvent expected[] = {
+        {HV_EV_ABS, HV_ABS_MT_SLOT, 0},
+        {HV_EV_ABS, HV_ABS_MT_TRACKING_ID, (uint32_t)-1}, {HV_EV_KEY, HV_BTN_TOUCH, 0}, {HV_EV_SYN, 0, 0}
+    };
+    uint32_t end = t->in.tail;
+    check("pausing takes the finger away", end == 27 && !memcmp(&t->in.ring[23], expected, sizeof expected));
+    henge_vm_touchscreen(&(henge_touch){0, 0, .5, .5}, 1);
+    check("a paused Omarchy takes no touch", t->in.tail == end);
+}
+
 static void check_arch_keyboard(HvArchLink *d) {
     HvVirtioInput *keyboard = hv_vm_board()->keyboard;
     check("Linux keyboard present", keyboard && keyboard->kind == HV_VINPUT_KEYBOARD);
@@ -424,6 +469,7 @@ static void check_arch(const char *dir, const char *rom, const char *disk, const
     }
     check("Omarchy owns the engine", henge_vm_generation() == generation + 1 && !henge_vm_can_start());
     check_arch_mouse();
+    check_arch_touch();
     check_arch_link();
     const uint8_t *pixels = NULL, *extra = NULL;
     int w = 0, h = 0, stride = 0;
@@ -436,6 +482,7 @@ static void check_arch(const char *dir, const char *rom, const char *disk, const
           &extra, &w, &h, &stride) == 1 && !extra);
     henge_vm_free_display(pixels);
     check("Omarchy can pause", !henge_vm_pause(error, sizeof error) && henge_vm_state() == 4);
+    check_arch_touch_paused();
     check("no Mac snapshot for Omarchy", henge_vm_save(image, "test", error, sizeof error) != 0);
     check("a paused Omarchy cannot be replaced", !henge_vm_can_start());
     check("Omarchy can continue", !henge_vm_continue());
@@ -448,6 +495,8 @@ static void check_arch(const char *dir, const char *rom, const char *disk, const
     mouse->config_write(mouse, 0, 0x11 | (HV_EV_ABS << 8), 2);
     check("Mac virtio mouse remains relative-only after Omarchy",
           hv_vm_board()->mouse->kind == HV_VINPUT_MOUSE && !mouse->config[2]);
+    check("no touchscreen on the Mac", !hv_vm_board()->touch);
+    henge_vm_touchscreen(&(henge_touch){0, 0, .5, .5}, 1); /* and none is needed to be asked */
     /* This address belongs to a different device on the Mac board. */
     HvMmio *mac_device = hv_mmio_lookup(hv_vm_machine(), VMAPPLE_AES_2);
     check("Mac restores its own device map after Omarchy", !hv_vm_board()->arch_vulkan &&

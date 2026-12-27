@@ -2,6 +2,55 @@ import CoreGraphics
 
 @main
 struct ArchPointerTests {
+    static func touches() {
+        typealias Contact = ArchTouch<String>.Contact
+        func expect(_ got: [Contact], _ want: [Contact], _ what: String) {
+            precondition(got == want, "\(what): \(got)")
+        }
+        let p = CGPoint(x: 0.25, y: 0.5), r = CGPoint(x: 0.75, y: 1)
+        var touch = ArchTouch<String>()
+        expect(touch.began([("a", p), ("b", r)]),
+               [Contact(slot: 0, phase: .down, position: p), Contact(slot: 1, phase: .down, position: r)], "two land")
+        expect(touch.moved([("b", p), ("stranger", p)]), [Contact(slot: 1, phase: .move, position: p)], "one moves")
+        expect(touch.ended(["a"]), [Contact(slot: 0, phase: .up)], "one lifts")
+        expect(touch.moved([("a", r), ("b", r)]), [Contact(slot: 1, phase: .move, position: r)], "a slot stays with its finger")
+        expect(touch.began([("c", r)]), [Contact(slot: 0, phase: .down, position: r)], "the next finger takes the free slot")
+        expect(touch.ended(["b"]), [Contact(slot: 1, phase: .up)], "iPadOS takes one")
+        expect(touch.ended(["c"]), [Contact(slot: 0, phase: .up)], "last lifts")
+        precondition(touch.isEmpty)
+
+        // Four fingers belong to Henge, however they land and until all lift.
+        _ = touch.began([("a", p), ("b", p)])
+        _ = touch.began([("c", p)])
+        expect(touch.began([("d", p)]), [Contact(slot: 0, phase: .up), Contact(slot: 1, phase: .up),
+                                         Contact(slot: 2, phase: .up)], "a fourth finger lifts them")
+        expect(touch.moved([("a", r), ("d", r)]), [], "nothing moves after that")
+        expect(touch.ended(["a", "b", "d"]), [], "nor lifts twice")
+        expect(touch.began([("e", p)]), [], "nor starts with one finger left")
+        expect(touch.ended(["c", "e"]), [], "until the screen is empty")
+        expect(touch.began([("f", p)]), [Contact(slot: 0, phase: .down, position: p)], "then touches again")
+        expect(touch.endAll(), [Contact(slot: 0, phase: .up)], "leaving the screen lifts")
+        expect(touch.began([("a", p), ("b", p), ("c", p), ("d", p)]), [], "four at once never reach Linux")
+        expect(touch.ended(["a", "b", "c", "d"]), [], "and have nothing to lift")
+
+        // No screen to touch yet, for one that landed too early.
+        expect(touch.began([("early", nil)]), [], "no position")
+        expect(touch.moved([("early", p)]), [], "cannot start by moving")
+        expect(touch.ended(["early"]), [], "or lift")
+
+        // Each finger goes where it is: rotated, in a window and on the fitted boot console.
+        for (view, metal, at, want) in [
+            (CGRect(x: 0, y: 0, width: 1032, height: 1376), true, CGPoint(x: 258, y: 1376), CGPoint(x: 0.25, y: 1)),
+            (CGRect(x: 0, y: 0, width: 733, height: 975), true, CGPoint(x: 733, y: 487.5), CGPoint(x: 1, y: 0.5)),
+            (CGRect(x: 0, y: 0, width: 1600, height: 864), false, CGPoint(x: 480, y: 216), CGPoint(x: 0.25, y: 0.25)),
+            (CGRect(x: 0, y: 0, width: 1600, height: 864), false, CGPoint(x: 100, y: 216), CGPoint(x: 0, y: 0.25))
+        ] {
+            var one = ArchTouch<String>()
+            expect(one.began([("a", ArchPointer.position(at, in: view, metal: metal))]),
+                   [Contact(slot: 0, phase: .down, position: want)], "finger at \(at) in \(view)")
+        }
+    }
+
     static func main() {
         for pad in [false, true] {
             for locked in [false, true] {
@@ -53,6 +102,7 @@ struct ArchPointerTests {
         motion = PhysicalMouseMotion()
         let step = motion.move(-5, 2, speed: 2)
         precondition(step?.0 == -10 && step?.1 == -4)
-        print("PASS: Omarchy pointer lock, screen mapping, edge drags and raw motion")
+        touches()
+        print("PASS: Omarchy pointer lock, screen mapping, touches, edge drags and raw motion")
     }
 }

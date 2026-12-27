@@ -271,6 +271,7 @@ private struct OmarchyConsole: View {
     @State private var showHint = false
     @AppStorage(OmarchyResources.hintsKey) private var hintsShown = 0
     @AppStorage(OmarchyResources.pointerKey) private var capturePointer = true
+    @AppStorage(OmarchyResources.touchKey) private var touchScreen = true
     @AppStorage(OmarchyResources.retinaKey) private var retina = true
     @AppStorage(OmarchyClipboardSync.enabledKey) private var syncClipboard = true
 
@@ -294,6 +295,7 @@ private struct OmarchyConsole: View {
                 OmarchyScreen(retina: retina, active: active && session.phase != .paused,
                            checkControls: checkControls,
                            pointerEnabled: pointerEnabled, capture: capturePointer && hidden && !typing,
+                           touchScreen: touchScreen,
                            reveal: { setHidden(false) })
                     .overlay { KeyboardCatcher(active: $typing, forLinux: true).frame(width: 0, height: 0) }
                     .accessibilityAction(named: "Show henge-ngx controls") { setHidden(false) }
@@ -337,6 +339,9 @@ private struct OmarchyConsole: View {
             Text("Unsaved work will be lost and files being written may be damaged.")
         }
         .alert("Using Omarchy", isPresented: $explainingInput) {
+            Button(touchScreen ? "Use Fingers as Trackpad" : "Use Fingers as Touch Screen") {
+                touchScreen.toggle()
+            }
             if Device.isPad {
                 Button(capturePointer ? "Follow iPad Pointer" : "Capture in Full Screen") {
                     capturePointer.toggle()
@@ -355,7 +360,9 @@ private struct OmarchyConsole: View {
                 ? "\n\nIn full screen, hiding the controls captures your mouse or trackpad. If the pointer gets stuck, choose Follow iPad Pointer."
                 : "\n\nOmarchy follows your iPad pointer, even with the controls hidden. Capture keeps the pointer inside Omarchy in full screen."
         }
-        help += "\n\nSlide one finger to move the pointer. Tap to click, hold to drag, and use two fingers to scroll or tap for a right-click."
+        help += touchScreen
+            ? "\n\nTouch screen: touch Omarchy directly with up to three fingers. Apple Pencil works as a finger. For apps that expect a mouse, choose Use Fingers as Trackpad."
+            : "\n\nTrackpad: slide one finger to move the pointer. Tap to click, hold to drag, and use two fingers to scroll or tap for a right-click. To touch things directly, choose Use Fingers as Touch Screen."
         return help + "\n\nClick Omarchy next to Henge or press Super + Space for the menu. Super + Enter opens Terminal. Choose Henge → Swap Left Alt and Super to use left Option for Super and left Command for Alt."
     }
 
@@ -729,6 +736,7 @@ private struct OmarchyScreen: View {
     let checkControls: () -> Void
     let pointerEnabled: Bool
     let capture: Bool
+    let touchScreen: Bool
     let reveal: () -> Void
     @State private var size: CGSize = .zero
     @State private var image: CGImage?
@@ -761,7 +769,7 @@ private struct OmarchyScreen: View {
             }
         }
         .accessibilityLabel("Omarchy desktop")
-        .overlay { ArchTrackpad(metal: metal, retina: retina, reveal: reveal) }
+        .overlay { ArchTrackpad(metal: metal, retina: retina, touchScreen: touchScreen, reveal: reveal) }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .task(id: focus) {
             // Return the system pointer for Henge's own controls. Ask again

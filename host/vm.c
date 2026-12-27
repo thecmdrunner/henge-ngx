@@ -1536,6 +1536,7 @@ static void stop_input(int release) {
             if (left_sent) mouse_action(HV_EV_KEY, HV_BTN_LEFT, 0);
             if (middle_sent) mouse_action(HV_EV_KEY, HV_BTN_MIDDLE, 0);
             hv_xhci_release_all(board.usb);
+            hv_virtio_touch_lift_all(board.touch);
         }
         left_user = left_click = left_sent = middle_sent = 0;
         linux_last_point = 0;
@@ -1781,6 +1782,23 @@ void hv_vm_pointer_at(double x, double y) {
     } else {
         hv_xhci_pointer(board.usb, (int)(x * HV_PTR_MAX + 0.5), (int)(y * HV_PTR_MAX + 0.5));
     }
+    end_input();
+}
+
+void hv_vm_touchscreen(const HvVmTouch *touches, unsigned count) {
+    HvTouchContact contacts[HV_TOUCH_SLOTS];
+    unsigned n = 0;
+    int pressing = 0;
+    for (unsigned i = 0; i < count && n < HV_TOUCH_SLOTS; i++) {
+        const HvVmTouch *t = &touches[i];
+        int on = t->phase == HV_TOUCH_DOWN || t->phase == HV_TOUCH_MOVE;
+        if (on && (!isfinite(t->x) || !isfinite(t->y))) continue;
+        pressing |= on;
+        contacts[n++] = (HvTouchContact){t->slot, t->phase, on ? linux_axis(t->x) : 0, on ? linux_axis(t->y) : 0};
+    }
+    if (!n || !begin_input(pressing)) return;
+    hv_qos_input(&m);
+    hv_virtio_touch_report(board.touch, contacts, n);
     end_input();
 }
 

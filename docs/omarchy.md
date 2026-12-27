@@ -127,8 +127,14 @@ the compositor libraries may still require an [updated image or Henge build](htt
   an orderly shutdown through the guest's existing noninteractive `sudo`
   access. If the guest refuses the request, the panel shows the error.
   You can still use **Power** in the floating controls.
-- Move the pointer with one finger. Tap to click, hold and move to drag, tap
-  with two fingers for a right-click, or slide two fingers to scroll.
+- Fingers touch Linux directly. The guest sees a multi-touch screen called
+  `HengeVM Touchscreen` and gets up to three fingers at once. Apple Pencil acts
+  as a finger. A fourth finger lifts the others in Linux, since four fingers
+  belong to henge-ngx's controls.
+- To use fingers as a trackpad instead, tap **? → Use Fingers as Trackpad**.
+  One finger then moves the pointer. Tap to click, hold and move to drag, tap
+  with two fingers for a right-click, or slide two fingers to scroll. Choose
+  **? → Use Fingers as Touch Screen** to go back. henge-ngx remembers the choice.
 - On iPad, hiding the controls in full screen asks iPadOS to capture the
   mouse or trackpad. This keeps movement going at the edges. In a window,
   with controls visible, or when iPadOS declines capture, Omarchy follows the
@@ -278,6 +284,18 @@ applies only to Linux. An active audio stream has a shorter deadline.
 The desktop helper uses an interrupt for clipboard actions. VideoToolbox
 sessions start on demand.
 
+The touchscreen is a third virtio-input device. It shares the mouse's PCI slot as
+function 1, because the installed device tree routes interrupts for slots 1–6 only
+and all six are in use. Its reports follow Linux's multi-touch protocol B. Pausing
+lifts every finger. If the guest stops reading long enough to fill the queue,
+henge-ngx drops the queue and lifts every finger. A touch that iPadOS or a fourth
+finger ends early also lifts, because labwc and phoc ignore libinput's touch cancel.
+
+To check it in the guest, run `sudo libinput list-devices`, then
+`sudo libinput debug-events` while you touch the screen. With the
+[autopilot](../ios/Henge/Autopilot.swift), `touch X Y`, `swipe X1 Y1 X2 Y2 MS [FINGERS]`
+and `pinch X Y FROM TO MS` do the same without a person. Positions run from 0 to 1.
+
 ## Building and testing
 
 The [image builder](https://github.com/hartlco/henge-omarchy) produces the
@@ -333,6 +351,6 @@ Vulkan presentation, Zink, the OpenGL
 software fallback and FFmpeg Vulkan scaling when GPU rendering is enabled,
 then verifies video decode, encode, audio and resizing with synthetic media.
 It is never installed or run on boot. Also check a cold boot, a second boot
-with a saved file, pause and resume, keyboard and pointer input, both clipboard
+with a saved file, pause and resume, keyboard, pointer and touch input, both clipboard
 directions, a screenshot, audio playback and clean shutdown before switching
 back to macOS.

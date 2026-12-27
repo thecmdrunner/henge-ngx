@@ -14,7 +14,7 @@
    (hv_virtio_input_poll, from the board's tick). */
 /* Keep the Mac's mouse relative-only. Linux accepts both coordinate
    types on one device, ordered with its buttons and wheel. */
-enum { HV_VINPUT_KEYBOARD, HV_VINPUT_MOUSE, HV_VINPUT_LINUX_MOUSE };
+enum { HV_VINPUT_KEYBOARD, HV_VINPUT_MOUSE, HV_VINPUT_LINUX_MOUSE, HV_VINPUT_LINUX_TOUCH };
 
 #define HV_EV_SYN 0
 #define HV_EV_KEY 1
@@ -23,6 +23,10 @@ enum { HV_VINPUT_KEYBOARD, HV_VINPUT_MOUSE, HV_VINPUT_LINUX_MOUSE };
 #define HV_ABS_X 0
 #define HV_ABS_Y 1
 #define HV_ABS_MAX 0xfffffu
+#define HV_ABS_MT_SLOT 0x2f
+#define HV_ABS_MT_POSITION_X 0x35
+#define HV_ABS_MT_POSITION_Y 0x36
+#define HV_ABS_MT_TRACKING_ID 0x39
 #define HV_REL_X 0
 #define HV_REL_Y 1
 #define HV_REL_HWHEEL 6
@@ -30,6 +34,7 @@ enum { HV_VINPUT_KEYBOARD, HV_VINPUT_MOUSE, HV_VINPUT_LINUX_MOUSE };
 #define HV_BTN_LEFT 0x110
 #define HV_BTN_RIGHT 0x111
 #define HV_BTN_MIDDLE 0x112
+#define HV_BTN_TOUCH 0x14a
 
 #define HV_VINPUT_RING 4096
 
@@ -46,6 +51,38 @@ typedef struct HvVirtioInput {
     uint32_t head, tail; /* under mu */
     uint64_t queued, delivered, dropped;
 } HvVirtioInput;
+
+/* The Linux touchscreen: Linux's multi-touch protocol B, with BTN_TOUCH and ABS_X/Y following one finger for
+   programs that know only a single touch. HvVirtioInput's size is part of every saved Mac's fingerprint, so what
+   only this device needs lives here. */
+#define HV_TOUCH_SLOTS 10
+#define HV_TOUCH_WIDTH_MM 265 /* the 13-inch iPad's screen, landscape */
+#define HV_TOUCH_HEIGHT_MM 199
+enum { HV_TOUCH_DOWN, HV_TOUCH_MOVE, HV_TOUCH_UP };
+
+typedef struct HvTouchContact {
+    int slot, phase;
+    uint32_t x, y; /* 0 to HV_ABS_MAX; not used for up */
+} HvTouchContact;
+
+typedef struct HvVirtioTouch {
+    HvVirtioInput in; /* first; its mu covers the rest */
+    struct {
+        int32_t id; /* the tracking ID Linux has for the finger, 0: no finger */
+        uint32_t x, y;
+    } slot[HV_TOUCH_SLOTS];
+    int32_t last_id;
+    int pointer; /* the slot ABS_X/Y follow, -1: none */
+} HvVirtioTouch;
+
+/* Beside the mouse, on its interrupt line (hv_pcie_attach_beside). */
+HvVirtioTouch *hv_virtio_touch_create(HvMachine *m, HvPcie *bus, HvVirtioInput *mouse);
+/* Any thread: every finger that changed, as one report. One whose down Linux did not get is ignored until it lands
+   again. If the guest has fallen a whole ring behind, what waits is dropped and every finger is lifted first. */
+void hv_virtio_touch_report(HvVirtioTouch *t, const HvTouchContact *contacts, unsigned count);
+/* Any thread: lift every finger Linux still has. evdev can also mark a touch as a palm, which libinput turns into a
+   cancel, but labwc 0.20 and phoc 0.59 do not listen for that and would keep the finger down for good. */
+void hv_virtio_touch_lift_all(HvVirtioTouch *t);
 
 HvVirtioInput *hv_virtio_input_create(HvMachine *m, HvPcie *bus, int kind);
 /* Any thread: queue one event (send HV_EV_SYN, 0, 0 after each group). */
