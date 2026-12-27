@@ -251,21 +251,27 @@ struct JITSetupFlow: View {
         }
     }
 
-    // MARK: LocalDevVPN
+    // MARK: Local VPN
 
     private var connect: some View {
-        page(symbol: "network.badge.shield.half.filled", title: "Connect LocalDevVPN",
-             subtitle: "henge-ngx's helper reaches this \(device)'s debugging service through a local VPN. "
-                     + "Nothing leaves your \(device).") {
+        page(symbol: "network.badge.shield.half.filled", title: "Connect \(LoopbackVPN.name)",
+             subtitle: "henge-ngx's helper reaches this \(device)'s debugging service through a local VPN on the \(device).") {
             VStack(alignment: .leading, spacing: 14) {
-                point(1, "Install [LocalDevVPN](\(LocalDevVPN.appStore.absoluteString)) from the App Store.",
-                      done: LocalDevVPN.isInstalled)
-                point(2, "Tap **Connect LocalDevVPN**. It switches the VPN on and comes straight back to henge-ngx.")
-                point(3, "Leave it connected whenever you turn JIT on.")
+                if LoopbackVPN.isClashMi {
+                    point(1, "Install [Clash Mi](\(LoopbackVPN.appStore.absoluteString)) from the App Store and open it once.",
+                          done: LoopbackVPN.isInstalled)
+                    point(2, "[Add the Rove profile](\(LoopbackVPN.addProfile.absoluteString)) to Clash Mi, save it and select it. "
+                           + "It sends traffic straight out, with no server in between.")
+                    point(3, "Tap **Connect Clash Mi**, allow the VPN, then come back to henge-ngx.")
+                    point(4, "Leave it connected whenever you turn JIT on. You can turn it off afterwards.")
+                } else {
+                    point(1, "Tap **Connect LocalDevVPN**. It switches the VPN on and comes straight back to henge-ngx.")
+                    point(2, "Leave it connected whenever you turn JIT on.")
+                }
             }
             .padding(16).hengeCard()
         } actions: {
-            Button(LocalDevVPN.actionTitle) { jit.connectLocalDevVPN() }
+            Button(LoopbackVPN.actionTitle) { jit.connectVPN() }
                 .buttonStyle(PrimaryButtonStyle())
             Button("It's connected") { path.append(.enable) }
                 .font(.system(size: 15, weight: .medium))
@@ -281,7 +287,7 @@ struct JITSetupFlow: View {
              subtitle: "The first check downloads and mounts Apple's Developer Disk Image, "
                      + "which can take a minute.") {
             VStack(alignment: .leading, spacing: 14) {
-                point(1, "Tap **Check setup**. henge-ngx checks LocalDevVPN and prepares the Developer Disk Image.",
+                point(1, "Tap **Check setup**. henge-ngx checks \(LoopbackVPN.name) and prepares the Developer Disk Image.",
                       done: jit.prepared || attached)
                 point(2, "Tap **Enable JIT**. henge-ngx's helper attaches and a Mac can start.", done: attached)
             }
@@ -305,8 +311,8 @@ struct JITSetupFlow: View {
                         }
                         .font(.system(size: 14, weight: .semibold))
                     }
-                    if jit.advice?.actions.contains(.connectLocalDevVPN) == true {
-                        Button(LocalDevVPN.actionTitle) { jit.connectLocalDevVPN() }
+                    if jit.advice?.actions.contains(.connectVPN) == true {
+                        Button(LoopbackVPN.actionTitle) { jit.connectVPN() }
                             .font(.system(size: 14, weight: .semibold))
                     }
                 }
@@ -345,7 +351,7 @@ struct JITSetupFlow: View {
                 point(1, "Install [StikDebug](https://github.com/StikDebug/StikDebug/releases/latest).",
                       done: JITBootstrap.isStikDebugInstalled)
                 point(2, "Import this \(device)'s pairing file into StikDebug.")
-                point(3, "Install and connect [LocalDevVPN](\(LocalDevVPN.appStore.absoluteString)).")
+                point(3, "Install and connect [\(LoopbackVPN.name)](\(LoopbackVPN.appStore.absoluteString)).")
                 point(4, "Whenever you start a Mac, henge-ngx opens StikDebug, which attaches and comes back.")
             }
             .padding(16).hengeCard()

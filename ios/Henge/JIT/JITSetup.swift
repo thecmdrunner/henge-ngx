@@ -169,20 +169,20 @@ final class JITCoordinator: ObservableObject {
     /// The next return to the foreground should continue with the built-in helper.
     private var awaitingVPN = false
 
-    func connectLocalDevVPN(continueWithJIT: Bool = false, tunnels: JITTunnels = .current) {
+    func connectVPN(continueWithJIT: Bool = false, tunnels: JITTunnels = .current) {
         guard !awaitingVPN else { return }
-        guard LocalDevVPN.isInstalled else {
-            UIApplication.shared.open(LocalDevVPN.appStore)
+        guard LoopbackVPN.isInstalled else {
+            UIApplication.shared.open(LoopbackVPN.appStore)
             return
         }
         tailscaleRestore.willConnect(enabled: restoreTailscaleAfterJIT, tunnels: tunnels)
         awaitingVPN = continueWithJIT
-        log("asking LocalDevVPN to connect")
-        UIApplication.shared.open(LocalDevVPN.connect) { [weak self] opened in
+        log("asking \(LoopbackVPN.name) to connect")
+        UIApplication.shared.open(LoopbackVPN.connect) { [weak self] opened in
             guard let self, !opened else { return }
             awaitingVPN = false
             tailscaleRestore = .idle
-            error = "Could not open LocalDevVPN. Connect it and try again."
+            error = "Could not open \(LoopbackVPN.name). Connect it and try again."
             showSetup = true
         }
     }
@@ -215,7 +215,7 @@ final class JITCoordinator: ObservableObject {
                 tailscaleRestore = .idle
                 return
             }
-            log("back from LocalDevVPN (\(JITTunnels.current.localDevVPN ? "connected" : "not connected")): turning JIT on with built-in StikJIT")
+            log("back from \(LoopbackVPN.name) (\(JITTunnels.current.loopback ? "connected" : "not connected")): turning JIT on with built-in StikJIT")
             enable(returnedFromVPN: true)
             return
         }
@@ -237,9 +237,9 @@ final class JITCoordinator: ObservableObject {
         // Only launch automation selects the method. A manual handoff preserves Automatic.
         method = .builtIn
         let tunnels = JITTunnels.current
-        if LocalDevVPN.isInstalled, !tunnels.localDevVPN {
-            log("JIT at launch: LocalDevVPN is not connected; opening it to connect")
-            connectLocalDevVPN(continueWithJIT: true, tunnels: tunnels)
+        if LoopbackVPN.isInstalled, !tunnels.loopback {
+            log("JIT at launch: \(LoopbackVPN.name) is not connected; opening it to connect")
+            connectVPN(continueWithJIT: true, tunnels: tunnels)
             return
         }
         log("turning JIT on at launch with built-in StikJIT")
@@ -292,10 +292,10 @@ final class JITCoordinator: ObservableObject {
             }
             // A manual Turn On JIT can also start while Tailscale owns the VPN.
             // Only open LocalDevVPN once, even if the user cancels the switch.
-            if restoreTailscaleAfterJIT, !returnedFromVPN, LocalDevVPN.isInstalled {
+            if restoreTailscaleAfterJIT, !returnedFromVPN, LoopbackVPN.isInstalled {
                 let tunnels = JITTunnels.current
-                if tunnels.tailscale, !tunnels.localDevVPN {
-                    connectLocalDevVPN(continueWithJIT: true, tunnels: tunnels)
+                if tunnels.tailscale, !tunnels.loopback {
+                    connectVPN(continueWithJIT: true, tunnels: tunnels)
                     return
                 }
             }
@@ -383,7 +383,7 @@ final class JITCoordinator: ObservableObject {
         error = nil
         connectionProblem = nil
         advice = nil
-        if attempt == 1 { status = "Checking LocalDevVPN and the Developer Disk Image…" }
+        if attempt == 1 { status = "Checking \(LoopbackVPN.name) and the Developer Disk Image…" }
         RemotePairingPortDiscovery.resolve { port in
             HengeBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
                 guard let self else { return }
@@ -451,7 +451,7 @@ final class JITCoordinator: ObservableObject {
                     if attempt == 1 { self?.status = "Waiting for the helper to attach…" }
                     readiness = Self.waitForDebugger { attached in
                         finish(attached ? nil : "The helper did not attach within 90 seconds. "
-                                              + "Check that LocalDevVPN is connected, then try again.")
+                                              + "Check that \(LoopbackVPN.name) is connected, then try again.")
                     }
                 },
                 completion: { [weak self] result in
@@ -519,7 +519,7 @@ final class JITCoordinator: ObservableObject {
     /// explanation for the network in use (the helper's own message is already in the log).
     private func helperFailure(_ message: String) -> String {
         connectionProblem = JITConnectionProblem(helperMessage: message)
-        advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: networkSituation)
+        advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: networkSituation, vpn: LoopbackVPN.name)
         return advice?.message ?? message
     }
 
@@ -557,16 +557,33 @@ final class JITCoordinator: ObservableObject {
     }
 }
 
-/// LocalDevVPN, which Built-in StikJIT and StikDebug reach the device through:
-/// open it to connect when it is installed, otherwise its App Store page.
-enum LocalDevVPN {
-    static let appStore = URL(string: "https://apps.apple.com/us/app/localdevvpn/id6755608044")!
-    /// `enable` connects the VPN; `scheme` has LocalDevVPN return to Henge afterwards.
-    static let connect = URL(string: "localdevvpn://enable?scheme=henge")!
+/// The local VPN that Built-in StikJIT and StikDebug reach the device through, at 10.7.0.1: LocalDevVPN if it is
+/// installed, otherwise Clash Mi with the loopback profile. In December 2026 LocalDevVPN was no longer on the App Store.
+enum LoopbackVPN {
+    private static var hasLocalDevVPN: Bool { UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!) }
+    private static var hasClashMi: Bool { UIApplication.shared.canOpenURL(URL(string: "clashmi://")!) }
 
-    static var isInstalled: Bool { UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!) }
+    static var isInstalled: Bool { hasLocalDevVPN || hasClashMi }
+    static var isClashMi: Bool { !hasLocalDevVPN }
+    static var name: String { isClashMi ? "Clash Mi" : "LocalDevVPN" }
 
-    static var actionTitle: String { isInstalled ? "Connect LocalDevVPN" : "Get LocalDevVPN" }
+    static let appStore = URL(string: "https://apps.apple.com/app/clash-mi/id6744321968")!
+    /// Adds docs/loopback.yaml to Clash Mi, which asks before saving it.
+    static let addProfile: URL = {
+        var url = URLComponents(string: "clashmi://install-config")!
+        url.queryItems = [
+            URLQueryItem(name: "url", value: "https://raw.githubusercontent.com/thecmdrunner/henge-ngx/rove/docs/loopback.yaml"),
+            URLQueryItem(name: "name", value: "Rove")
+        ]
+        return url.url!
+    }()
+
+    /// Connects the VPN. LocalDevVPN then returns to Henge (`scheme`); from Clash Mi the user switches back.
+    static var connect: URL {
+        URL(string: isClashMi ? "clashmi://connect" : "localdevvpn://enable?scheme=henge")!
+    }
+
+    static var actionTitle: String { "\(isInstalled ? "Connect" : "Get") \(name)" }
 }
 
 /// The device advertises RemotePairing on a port it picks at boot, while

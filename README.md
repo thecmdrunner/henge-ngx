@@ -45,7 +45,7 @@ ask it to [build and sign the app for your device](#building).
   and lets an idle Mac sleep to save power. It saves a recovery copy so you can
   resume the Mac if iPadOS closes the app.
 - **Tailscale.** After built-in JIT starts, henge-ngx can [reconnect Tailscale](#reconnect-tailscale-after-jit)
-  if it was connected before henge-ngx opened LocalDevVPN.
+  if it was connected before henge-ngx opened the local VPN.
 
 ## Running macOS
 
@@ -93,7 +93,9 @@ Then open the Install tab, pick macOS Sequoia 15.6.1, and keep henge-ngx open wi
 
 In Shortcuts on your iPad or iPhone, create a shortcut named **Henge Tailscale** with one action, **Tailscale → Connect**. In henge-ngx, turn on **Settings → JIT → Reconnect Tailscale after JIT**.
 
-When henge-ngx opens LocalDevVPN for built-in StikJIT, it remembers whether Tailscale was connected. If it was, henge-ngx waits for the JIT helper to detach, then briefly opens Shortcuts to reconnect Tailscale and return. If you connect LocalDevVPN yourself before opening henge-ngx, it has no previous connection to restore.
+Built-in StikJIT reaches the device through a local VPN: LocalDevVPN if you have it, otherwise [Clash Mi](https://apps.apple.com/app/clash-mi/id6744321968) with [this profile](docs/loopback.yaml). LocalDevVPN is no longer on the App Store.
+
+When henge-ngx opens the local VPN for built-in StikJIT, it remembers whether Tailscale was connected. If it was, henge-ngx waits for the JIT helper to detach, then briefly opens Shortcuts to reconnect Tailscale and return. If you connect the VPN yourself before opening henge-ngx, it has no previous connection to restore.
 
 ## Sharing with the Mac
 

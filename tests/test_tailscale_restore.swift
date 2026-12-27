@@ -16,9 +16,9 @@ struct TailscaleRestoreTests {
     }
 
     static func main() {
-        let local = JITTunnels(localDevVPN: true)
+        let local = JITTunnels(loopback: true)
         let tail = JITTunnels(tailscale: true)
-        let both = JITTunnels(localDevVPN: true, tailscale: true)
+        let both = JITTunnels(loopback: true, tailscale: true)
         let neither = JITTunnels()
         let address = "fd7a:115c:a1e0:1234::42"
         precondition(tunnels(address) == tail)
@@ -30,6 +30,9 @@ struct TailscaleRestoreTests {
         precondition(tunnels("10.7.1.1", on: "en0") == neither)
         precondition(tunnels("10.7.1.1", up: false) == neither)
         precondition(tunnels("10.8.1.1") == neither)
+        precondition(tunnels("172.19.0.1") == local)
+        precondition(tunnels("172.19.0.1", on: "en0") == neither)
+        precondition(tunnels("172.19.0.2") == neither)
 
         let now = ContinuousClock.now
         var restore = TailscaleRestore.idle

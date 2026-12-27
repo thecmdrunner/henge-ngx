@@ -4,7 +4,8 @@ import Foundation
 
 /// A snapshot of the two tunnels used during JIT setup. Keep no addresses.
 struct JITTunnels: Equatable {
-    var localDevVPN = false
+    /// LocalDevVPN, or Clash Mi with the loopback profile.
+    var loopback = false
     var tailscale = false
 
     static var current: Self {
@@ -24,11 +25,11 @@ struct JITTunnels: Equatable {
         guard flags & UInt32(IFF_UP) != 0, interface.hasPrefix("utun") else { return }
         switch Int32(address.pointee.sa_family) {
         case AF_INET:
-            // LocalDevVPN assigns 10.7.1.1 and routes 10.7.0.0/16 to this device.
+            // LocalDevVPN assigns 10.7.1.1 and routes 10.7.0.0/16 to this device. Clash Mi assigns 172.19.0.1.
             let ip = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
                 UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
             }
-            if ip >> 16 == 0x0a07 { localDevVPN = true }
+            if ip >> 16 == 0x0a07 || ip == 0xac130001 { loopback = true }
         case AF_INET6:
             // Tailscale assigns fd7a:115c:a1e0::/48 even on IPv4-only networks.
             // Its IPv4 range (100.64.0.0/10) is also used by other VPNs.
@@ -64,7 +65,7 @@ enum TailscaleRestore: Equatable {
 
     mutating func willConnect(enabled: Bool, tunnels: JITTunnels, now: ContinuousClock.Instant = .now) {
         // Leave time for the initial Developer Disk Image download in the walkthrough.
-        self = enabled && tunnels.tailscale && !tunnels.localDevVPN
+        self = enabled && tunnels.tailscale && !tunnels.loopback
             ? .waitingForJIT(until: now + .seconds(600)) : .idle
     }
 
@@ -77,7 +78,7 @@ enum TailscaleRestore: Equatable {
                                now: ContinuousClock.Instant = .now) -> URL? {
         guard case .ready(let deadline) = self, active else { return nil }
         // Do not displace a VPN the user selected while Henge was away.
-        guard now < deadline, tunnels() == JITTunnels(localDevVPN: true) else {
+        guard now < deadline, tunnels() == JITTunnels(loopback: true) else {
             self = .idle
             return nil
         }

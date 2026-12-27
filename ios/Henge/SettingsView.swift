@@ -19,7 +19,7 @@ struct TailscaleSettings: View {
         Toggle("Reconnect Tailscale after JIT", isOn: $enabled)
         if enabled {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Built-in StikJIT reconnects Tailscale only if it was connected before henge-ngx opened LocalDevVPN.")
+                Text("Built-in StikJIT reconnects Tailscale only if it was connected before henge-ngx opened the local VPN.")
                 Text("In Shortcuts, create a shortcut named “\(TailscaleRestore.shortcutName)” with the Connect action from Tailscale. Shortcuts opens briefly and returns here.")
             }
             .font(.footnote)
@@ -95,7 +95,8 @@ struct SettingsView: View {
                     Button("Set up JIT") { jit.showSetup = true }
                     Toggle("Turn on JIT when henge-ngx opens", isOn: $jitAtLaunch)
                     if jitAtLaunch {
-                        Text("henge-ngx connects LocalDevVPN first when it is off, and comes back.")
+                        Text(LoopbackVPN.isClashMi ? "henge-ngx opens Clash Mi first when it is off. Come back once it is connected."
+                             : "henge-ngx connects LocalDevVPN first when it is off, and comes back.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     TailscaleSettings(enabled: $jit.restoreTailscaleAfterJIT)

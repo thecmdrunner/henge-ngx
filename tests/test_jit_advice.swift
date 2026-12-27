@@ -32,12 +32,18 @@ struct JITAdviceTests {
             precondition(text.contains(phrase), "cellular advice should mention \(phrase)")
         }
         precondition(!text.contains("!"))
-        precondition(cellular?.actions == [.connectLocalDevVPN])
+        precondition(cellular?.actions == [.connectVPN])
 
         // Advice: on Wi-Fi the same timeout still means LocalDevVPN is off.
         let wifiAdvice = JITNetworkAdvice.advice(forHelperMessage: timeout, situation: .wifi)
         precondition(wifiAdvice?.message == "henge-ngx couldn't reach this device. Connect LocalDevVPN, then try again.")
-        precondition(wifiAdvice?.actions == [.connectLocalDevVPN])
+        precondition(wifiAdvice?.actions == [.connectVPN])
+
+        // Advice: it names the VPN that is in use.
+        for (message, situation) in [(timeout, NetworkSituation.wifi), (timeout, .cellularOnly), ("connection reset", .wifi)] {
+            let advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: situation, vpn: "Clash Mi")
+            precondition(advice?.message.contains("Clash Mi") == true && advice?.message.contains("LocalDevVPN") == false)
+        }
 
         // Advice: a pairing error keeps the pairing advice on every network.
         let reset = "Connection reset by peer while talking to the device"
@@ -45,7 +51,7 @@ struct JITAdviceTests {
             let pairing = JITNetworkAdvice.advice(forHelperMessage: reset, situation: situation)
             precondition(pairing?.message.contains("Pair again") == true, "pairing advice on \(situation)")
             precondition(pairing?.message.contains("Cellular Data") == false)
-            precondition(pairing?.actions == [.pairAgain, .connectLocalDevVPN])
+            precondition(pairing?.actions == [.pairAgain, .connectVPN])
         }
 
         // Advice: an error that is not about reaching the device gets no network advice.

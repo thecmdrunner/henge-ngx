@@ -31,7 +31,7 @@ enum NetworkSituation: Equatable {
 
 /// What the user can be offered to do next.
 enum JITAdviceAction: Equatable {
-    case connectLocalDevVPN
+    case connectVPN
     case pairAgain
 }
 
@@ -64,24 +64,25 @@ enum JITConnectionProblem: Equatable {
 }
 
 enum JITNetworkAdvice {
-    static func advice(forHelperMessage helperMessage: String, situation: NetworkSituation) -> JITAdvice? {
+    static func advice(forHelperMessage helperMessage: String, situation: NetworkSituation,
+                       vpn: String = "LocalDevVPN") -> JITAdvice? {
         guard let problem = JITConnectionProblem(helperMessage: helperMessage) else { return nil }
         if problem == .pairing {
             return JITAdvice(
                 message: "This device closed the connection, which usually means it no longer accepts "
-                       + "henge-ngx's pairing. Pair again, and check that LocalDevVPN is connected.",
-                actions: [.pairAgain, .connectLocalDevVPN])
+                       + "henge-ngx's pairing. Pair again, and check that \(vpn) is connected.",
+                actions: [.pairAgain, .connectVPN])
         }
         guard situation == .cellularOnly else {
-            return JITAdvice(message: "henge-ngx couldn't reach this device. Connect LocalDevVPN, then try again.",
-                             actions: [.connectLocalDevVPN])
+            return JITAdvice(message: "henge-ngx couldn't reach this device. Connect \(vpn), then try again.",
+                             actions: [.connectVPN])
         }
         return JITAdvice(
-            message: "LocalDevVPN can show Connected while iOS still sends henge-ngx's connection over cellular. "
+            message: "\(vpn) can show Connected while iOS still sends henge-ngx's connection over cellular. "
                    + "Turn Cellular Data off in Control Center, wait 2 seconds, then turn it back on. "
                    + "Or join any Wi-Fi once; a hotspot works. "
-                   + "Keep LocalDevVPN connected, turn off other VPNs such as Tailscale, then try again.",
-            actions: [.connectLocalDevVPN])
+                   + "Keep \(vpn) connected, turn off other VPNs such as Tailscale, then try again.",
+            actions: [.connectVPN])
     }
 }
 
@@ -100,7 +101,7 @@ enum JITRetryPolicy {
 
     /// Shown while waiting to try attempt `nextAttempt` (the first retry is attempt 2).
     static func statusText(nextAttempt: Int) -> String {
-        "Retrying over LocalDevVPN (\(nextAttempt) of \(maxAttempts))…"
+        "Retrying over the local VPN (\(nextAttempt) of \(maxAttempts))…"
     }
 
     static func decision(situation: NetworkSituation, problem: JITConnectionProblem, attempt: Int) -> JITRetryDecision {
