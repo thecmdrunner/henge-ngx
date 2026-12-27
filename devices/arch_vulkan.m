@@ -7,6 +7,9 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 #include "arch_vulkan.h"
 #include "../tools/arch/metal-wire.h"
 
@@ -18,7 +21,8 @@
 #include "arch_provoking.h"
 
 enum { OBJECTS = 32768, MAX_LOGICAL = 4, PAGES = HVK_MEMORY_SIZE / HVK_PAGE };
-#define HEAP_BYTES (768u << 20)
+#define HEAP_BYTES (1536u << 20) /* a browser with a few large windows and WebGL pages needs this */
+#define HEAP_SURE (768u << 20) /* beyond this only as long as iPadOS has plenty left for the app */
 typedef struct {
     uint32_t first, pages;
     uint64_t bytes;
@@ -67,12 +71,20 @@ static void *aperture(HvArchVulkan *gpu, uint32_t first) {
     return gpu->shared + HVK_CONTROL_SIZE + ((size_t)first * HVK_PAGE);
 }
 
+static bool heap_room(HvArchVulkan *gpu, uint64_t bytes) {
+    if (gpu->allocated > HEAP_BYTES - bytes) return false;
+#if TARGET_OS_IPHONE
+    if (gpu->allocated + bytes > HEAP_SURE) return os_proc_available_memory() > (1536u << 20) + bytes;
+#endif
+    return true;
+}
+
 static bool reserve_memory(HvArchVulkan *gpu, Allocation *a, uint64_t bytes, bool shared) {
     if (!bytes || bytes > HEAP_BYTES || (shared && bytes > HVK_MEMORY_SIZE)) return false;
     bool ok = false;
     uint32_t pages = shared ? (uint32_t)((bytes + HVK_PAGE - 1) / HVK_PAGE) : 0;
     pthread_mutex_lock(&gpu->heap);
-    if (gpu->allocated <= HEAP_BYTES - bytes) {
+    if (heap_room(gpu, bytes)) {
         uint32_t start = 0;
         while (start + pages <= PAGES) {
             uint32_t n = 0;

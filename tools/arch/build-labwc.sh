@@ -7,6 +7,7 @@ cd /build/devel/tmp
 tar -xzf /work/downloads/labwc-0.20.3.tar.gz
 cd labwc-0.20.3
 patch -p1 < "$src/labwc.patch"
+cp "$src/henge-pixmap.h" src/
 chroot /build/devel bash -ec '
     cd /tmp/labwc-0.20.3
     meson setup --prefix=/usr --buildtype=release --wrap-mode=nodownload \
