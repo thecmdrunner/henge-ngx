@@ -132,6 +132,9 @@ int hv_disk_discard(HvDisk *d, uint64_t off, uint64_t len) {
     const uint64_t block = 4096; /* APFS on macOS and iOS; F_PUNCHHOLE wants whole blocks */
     uint64_t start = (d->offset + off + block - 1) / block * block, end = (d->offset + off + len) / block * block;
     if (end <= start) return 0;
+    /* Linux trims all of its free space at each start, and nearly all of it is holes already. */
+    off_t data = lseek(d->fd, (off_t)start, SEEK_DATA);
+    if (data >= (off_t)end || (data < 0 && errno == ENXIO)) return 0;
     fpunchhole_t hole = {.fp_offset = (off_t)start, .fp_length = (off_t)(end - start)};
     int r;
     do r = fcntl(d->fd, F_PUNCHHOLE, &hole);
