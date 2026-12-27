@@ -1,5 +1,9 @@
 # Changelog
 
+## Rove 0.1.2
+
+- Settings has an Optimize battery switch. It keeps motion in Linux at 60 frames a second, and works while Linux runs. On an M5 iPad Pro, an animation nobody touches then takes about a tenth of the processor power. Low Power Mode does the same.
+
 ## Rove 0.1.1
 
 - The desktop follows the iPad's screen at its full resolution, up to 120 Hz: windows, menus, scrolling and animations. Video and software-drawn windows stay at 60.
