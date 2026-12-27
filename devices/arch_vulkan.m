@@ -31,6 +31,8 @@ typedef struct {
     uintptr_t native, device, pool;
     uint32_t generation, next, surface;
     enum vk_kind kind;
+    uint32_t attachments; /* of a render pass or framebuffer */
+    bool imageless;
     Allocation allocation;
 } Object;
 
@@ -48,7 +50,9 @@ typedef struct {
     uint64_t calls, submissions, draws, dispatches;
     uint8_t *snapshot;
     Wire *wire;
-    Object *objects, *last_memory;
+    Object *objects, *last_memory, *last_pass, *last_framebuffer;
+    uint32_t attachments;
+    bool imageless;
     Allocation pending;
     struct { VkDevice device; VkDescriptorSetLayout layout; } *retired_layouts;
     uint32_t retired_layout_count, retired_layout_capacity;
@@ -134,6 +138,8 @@ static uint64_t publish(Client *c, enum vk_kind kind, uintptr_t native, uintptr_
         o->allocation = c->pending;
         c->pending = (Allocation){0};
     }
+    if (kind == K_RenderPass || kind == K_Framebuffer) o->attachments = c->attachments;
+    if (kind == K_Framebuffer) o->imageless = c->imageless;
     if (kind == K_Device) c->devices++;
     c->live++;
     return (uint64_t)o->generation << 32 | i;
@@ -179,6 +185,8 @@ static uintptr_t wire_handle(Wire *p, enum vk_kind kind, uintptr_t value) {
     if (o->device) p->device = o->device;
     if (kind == K_CommandPool || kind == K_DescriptorPool) p->pool = o->native;
     if (kind == K_DeviceMemory) c->last_memory = o;
+    if (kind == K_RenderPass) c->last_pass = o;
+    if (kind == K_Framebuffer) c->last_framebuffer = o;
     if (destroying(p->op, kind)) {
         if (o->next || i == c->retire || (o->pool && p->pool != o->pool)) {
             invalid(p);
@@ -698,6 +706,20 @@ static VkResult host_WaitSemaphores(Wire *p, VkDevice device, const VkSemaphoreW
     return vkWaitSemaphores(device, info, timeout > 2000000 ? 2000000 : timeout);
 }
 
+/* MoltenVK reads as many views as the render pass has attachments. */
+static bool enough_views(Client *c, const VkRenderPassBeginInfo *info) {
+    const Object *pass = c->last_pass, *frame = c->last_framebuffer;
+    if (!pass || !frame || frame->attachments != pass->attachments) return false;
+    if (!frame->imageless) return true;
+    const VkBaseInStructure *next = info->pNext;
+    while (next && next->sType != VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO) next = next->pNext;
+    const VkRenderPassAttachmentBeginInfo *views = (const void *)next;
+    if (!views) return !frame->attachments;
+    if (views->attachmentCount != frame->attachments) return false;
+    for (uint32_t i = 0; i < views->attachmentCount; i++) if (!views->pAttachments[i]) return false;
+    return true;
+}
+
 static bool preflight(Wire *p) {
     Client *c = p->owner;
     unsigned required = 0;
@@ -712,6 +734,24 @@ static bool preflight(Wire *p) {
             return ((struct req_CreateShaderModule *)p->data)->pCreateInfo->pCode[0] == 0x07230203;
         case OP_CreateBuffer:
             return ((struct req_CreateBuffer *)p->data)->pCreateInfo->size <= HVK_MEMORY_SIZE;
+        case OP_CreateRenderPass:
+            c->attachments = ((struct req_CreateRenderPass *)p->data)->pCreateInfo->attachmentCount;
+            break;
+        case OP_CreateRenderPass2:
+            c->attachments = ((struct req_CreateRenderPass2 *)p->data)->pCreateInfo->attachmentCount;
+            break;
+        case OP_CreateFramebuffer: {
+            const VkFramebufferCreateInfo *info = ((struct req_CreateFramebuffer *)p->data)->pCreateInfo;
+            c->attachments = info->attachmentCount;
+            c->imageless = info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT;
+            for (uint32_t i = 0; !c->imageless && i < info->attachmentCount; i++)
+                if (!info->pAttachments[i]) return false;
+            return c->last_pass && c->last_pass->attachments == info->attachmentCount;
+        }
+        case OP_CmdBeginRenderPass:
+            return enough_views(c, ((struct req_CmdBeginRenderPass *)p->data)->pRenderPassBegin);
+        case OP_CmdBeginRenderPass2:
+            return enough_views(c, ((struct req_CmdBeginRenderPass2 *)p->data)->pRenderPassBegin);
         case OP_GetDeviceQueue: {
             struct req_GetDeviceQueue *q = (void *)p->data;
             return !q->queueFamilyIndex && !q->queueIndex;
@@ -767,7 +807,7 @@ static VkResult execute(Client *c, struct hvk_exchange *mail) {
         p->op = cmd->op;
         p->data = cmd->data;
         p->size = cmd->bytes;
-        c->last_memory = NULL;
+        c->last_memory = c->last_pass = c->last_framebuffer = NULL;
         c->calls++;
         if (c->trace) fprintf(stderr, "vk %u %s %u\n", c->serial, op_name(p->op), p->size);
         VkResult r = invoke(p);
