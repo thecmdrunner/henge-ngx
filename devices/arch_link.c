@@ -111,12 +111,13 @@ uint8_t hv_arch_link_hid(HvArchLink *d, uint8_t usage, int down) {
     return usage == LEFT_ALT ? LEFT_SUPER : LEFT_ALT;
 }
 
-void hv_arch_link_status(HvArchLink *d, const char *zone, int percent, int plugged, int thermal, int cpu) {
+void hv_arch_link_status(HvArchLink *d, const char *zone, int percent, int plugged, int thermal, int cpu, int dark) {
     if (!d) return;
     if (zone && *zone) strlcpy(d->mail->timezone, zone, sizeof d->mail->timezone);
     uint32_t battery = percent >= 0 && percent <= 100 ? (uint32_t)percent : HH_BATTERY;
     d->status = battery | (plugged ? HH_CHARGING : 0) |
-        (((uint32_t)thermal & 7) << HH_THERMAL_SHIFT) | ((uint32_t)cpu << HH_CPU_SHIFT);
+        (((uint32_t)thermal & 7) << HH_THERMAL_SHIFT) | ((uint32_t)cpu << HH_CPU_SHIFT) |
+        (dark < 0 ? 0 : dark ? HH_DARK : HH_LIGHT);
 }
 
 void hv_arch_link_cancel(HvArchLink *d, uint32_t sequence) {

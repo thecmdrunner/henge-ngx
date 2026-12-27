@@ -350,9 +350,32 @@ static void fit_panel(GdkMonitor *monitor, GParamSpec *property, gpointer unused
     update_clock();
 }
 
+/* With --no-bar the desktop's own panel shows the battery. It reads one line
+   from this file: percent, 1 while charging, and the thermal state (1 to 4).
+   The optional program learns when the iPad turns light or dark. */
+#define APPEARANCE "/usr/local/lib/rove/appearance"
+static void publish_status(void) {
+    static uint32_t written, look;
+    uint32_t status = link_registers ? link_registers[HH_STATUS] & 0xffff : 0;
+    unsigned level = status & HH_BATTERY;
+    uint32_t now = status & (HH_LIGHT | HH_DARK);
+    if (now && now != look && !access(APPEARANCE, X_OK)) {
+        char *command[] = {APPEARANCE, "--ipad", now == HH_DARK ? "dark" : "light", NULL};
+        g_spawn_async(NULL, command, NULL, G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+        look = now;
+    }
+    if (status == written || level > 100) return;
+    char *path = g_build_filename(g_get_user_runtime_dir(), "henge-status", NULL);
+    char *text = g_strdup_printf("%u %d %u\n", level, !!(status & HH_CHARGING), (status >> HH_THERMAL_SHIFT) & 7);
+    if (g_file_set_contents(path, text, -1, NULL)) written = status;
+    g_free(text);
+    g_free(path);
+}
+
 static gboolean update(gpointer unused) {
     (void)unused;
     gpu_reclaim();
+    publish_status();
     static uint64_t previous, previous_idle;
     FILE *f = fopen("/proc/stat", "r");
     if (f) {
@@ -404,6 +427,8 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[1], "--disconnect")) device[1] = 1;
         return 0;
     }
+    /* A desktop with its own panel wants the clipboard, status and controls, but not the bar. */
+    gboolean bare = argc == 2 && !strcmp(argv[1], "--no-bar");
     gtk_init(&argc, &argv);
     if (!gtk_layer_is_supported()) return 1;
     /* Only the Hyprland session runs the shell that handles omarchy-menu. */
@@ -486,7 +511,7 @@ int main(int argc, char **argv) {
     gtk_widget_hide(info);
     update(NULL);
     g_timeout_add_seconds(2, update, NULL);
-    gtk_widget_show_all(bar);
+    if (!bare) gtk_widget_show_all(bar);
     GdkMonitor *monitor = gdk_display_get_monitor(gdk_display_get_default(), 0);
     if (monitor) {
         g_signal_connect(monitor, "notify::geometry", G_CALLBACK(fit_panel), NULL);

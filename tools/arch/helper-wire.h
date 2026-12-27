@@ -33,5 +33,8 @@ _Static_assert(sizeof(struct hh_mailbox) <= HH_CAPACITY, "Helper mailbox size");
 #define HH_BATTERY 127u
 #define HH_CHARGING 128u
 #define HH_THERMAL_SHIFT 8
+/* The iPad's appearance. Neither bit: the host predates this or cannot tell. */
+#define HH_LIGHT 0x800u
+#define HH_DARK 0x1000u
 #define HH_CPU_SHIFT 16
 #endif

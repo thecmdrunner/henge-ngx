@@ -9,7 +9,7 @@ uint64_t hv_arch_link_read(void *opaque, uint64_t offset, unsigned size);
 void hv_arch_link_write(void *opaque, uint64_t offset, uint64_t value, unsigned size);
 
 /* Called under the same device lock as the MMIO operations. */
-void hv_arch_link_status(HvArchLink *d, const char *zone, int percent, int plugged, int thermal, int cpu);
+void hv_arch_link_status(HvArchLink *d, const char *zone, int percent, int plugged, int thermal, int cpu, int dark);
 int hv_arch_link_controls(HvArchLink *d, int hidden);
 uint8_t hv_arch_link_hid(HvArchLink *d, uint8_t usage, int down);
 uint32_t hv_arch_link_begin(HvArchLink *d, const char *text);

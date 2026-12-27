@@ -19,7 +19,8 @@ int henge_vm_prepare_start(const char *rom, const char *disk, const char *aux, u
 /* Uses the same exclusive session and finish_start gate as the Mac. */
 int henge_vm_prepare_arch(const char *image, const char *dtb, const char *initrd, const char *disk, const char *shared,
                           uint64_t ram_mb, int cpus, int audio, uint64_t *ticket, char *err, size_t errlen);
-void henge_vm_arch_status(const char *zone, int percent, int plugged, int thermal, int cpu);
+void henge_vm_arch_status(const char *zone, int percent, int plugged, int thermal, int cpu,
+                          int dark); /* dark: 1 dark, 0 light, -1 unknown */
 /* Pass NULL to request the guest's text. Poll while the action is visible.
    0 pending, 1 complete (free any returned text), -2 empty, -3 too long,
    -1 unavailable. A later request always supersedes the earlier one. */

@@ -503,10 +503,10 @@ int henge_vm_arch_controls(int hidden) {
     return request;
 }
 
-void henge_vm_arch_status(const char *zone, int percent, int plugged, int thermal, int cpu) {
+void henge_vm_arch_status(const char *zone, int percent, int plugged, int thermal, int cpu, int dark) {
     HvArchLink *d = lock_arch_link();
     if (!d) return;
-    hv_arch_link_status(d, zone, percent, plugged, thermal, cpu);
+    hv_arch_link_status(d, zone, percent, plugged, thermal, cpu, dark);
     unlock_arch_link();
 }
 

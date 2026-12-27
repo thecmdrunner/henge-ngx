@@ -256,10 +256,17 @@ private struct OmarchyHostStatus {
         let used = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         let percent = wall == 0 ? 0 : (100 * Double(used &- cpu) / Double(now - wall)).rounded()
         let plugged = device.batteryState == .charging || device.batteryState == .full
+        // Henge's own window is always dark while Omarchy runs. The screen keeps the iPad's setting.
+        let scene = UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first
+        let dark: Int32 = switch scene?.screen.traitCollection.userInterfaceStyle {
+        case .dark: 1
+        case .light: 0
+        default: -1
+        }
         let level = device.batteryLevel
         let charge = level >= 0 ? Int32((100 * level).rounded()) : -1
         henge_vm_arch_status(wall == 0 ? TimeZone.current.identifier : nil, charge, plugged ? 1 : 0,
-                             Int32(ProcessInfo.processInfo.thermalState.rawValue) + 1, Int32(min(percent, 65_535)))
+                             Int32(ProcessInfo.processInfo.thermalState.rawValue) + 1, Int32(min(percent, 65_535)), dark)
         wall = now
         cpu = used
     }

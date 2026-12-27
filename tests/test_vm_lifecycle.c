@@ -250,9 +250,9 @@ static void check_arch_link(void) {
     check("a panel disconnect restores controls", henge_vm_arch_controls(1) == HH_SHOWN);
     hv_arch_link_write(d, HH_READY * 4, HH_MAGIC, 4);
     henge_vm_arch_resize(1032, 1376, 2); /* also safe if Metal is unavailable */
-    henge_vm_arch_status("Europe/Berlin", 73, 1, 2, 136);
+    henge_vm_arch_status("Europe/Berlin", 73, 1, 2, 136, 1);
     check("host status includes CPU, heat and battery",
-          hv_arch_link_read(d, HH_STATUS * 4, 4) == (73 | HH_CHARGING | (2 << HH_THERMAL_SHIFT) | (136 << HH_CPU_SHIFT)) &&
+          hv_arch_link_read(d, HH_STATUS * 4, 4) == (73 | HH_CHARGING | (2 << HH_THERMAL_SHIFT) | (136 << HH_CPU_SHIFT) | HH_DARK) &&
           !strcmp(mail->timezone, "Europe/Berlin"));
     const char message[] = "line one\nGrüße\n";
     char *text = NULL;
