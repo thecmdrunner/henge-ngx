@@ -4,6 +4,12 @@ import UIKit
 extension OmarchyInstaller {
     static let bundled = available(in: Bundle.main.bundleURL, support: .applicationSupportDirectory)
 
+    /// Linux, when it is installed and there is no Mac to choose instead.
+    @MainActor static var onlyMachine: Self? {
+        guard let bundled, bundled.installed, Machines.shared.all.isEmpty else { return nil }
+        return bundled
+    }
+
     var preview: URL { assets.appendingPathComponent("desktop.jpg") }
 
     func prepare(resources: OmarchyResources) throws -> UInt64 {

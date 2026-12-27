@@ -95,7 +95,7 @@ struct SettingsView: View {
                     Button("Set up JIT") { jit.showSetup = true }
                     Toggle("Turn on JIT when Rove opens", isOn: $jitAtLaunch)
                     if jitAtLaunch {
-                        Text(LoopbackVPN.isBuiltIn ? "Rove's local VPN is on only while JIT is being turned on."
+                        Text(LoopbackVPN.isBuiltIn ? "Linux then starts by itself. Rove's local VPN is on only while JIT is being turned on."
                              : "henge-ngx connects LocalDevVPN first when it is off, and comes back.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }

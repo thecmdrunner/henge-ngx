@@ -114,7 +114,12 @@ struct RootView: View {
                 catch { return } // going into the background cancels this wait
             }
         }
-        .onChange(of: jit.attachGeneration) { JITBootstrap.prewarm() } // the built-in helper attached
+        .onChange(of: jit.attachGeneration) { // the built-in helper attached
+            guard JITBootstrap.prewarm(), jit.enabledAtLaunch, !jit.showSetup, running == nil,
+                  let linux = OmarchyInstaller.onlyMachine else { return }
+            HengeLog.log("app", "JIT came on at launch: starting Linux")
+            running = .omarchy(linux, nil)
+        }
         .task { // testing only: HENGE_AUTOPILOT
             await Autopilot.run(start: { mac in
                 // A session still on screen (its Mac stopped) is closed first: the same value again would start nothing.

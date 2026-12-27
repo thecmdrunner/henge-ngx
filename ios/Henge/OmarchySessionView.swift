@@ -19,7 +19,7 @@ struct OmarchyCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let desktop {
+            if let desktop, !installer.installed {
                 Image(uiImage: desktop)
                     .resizable().scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -29,7 +29,7 @@ struct OmarchyCard: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Omarchy").font(.title2.bold()).foregroundStyle(Desk.text)
+                    Text("Linux").font(.title2.bold()).foregroundStyle(Desk.text)
                     Spacer()
                     Text("Experimental")
                         .font(.caption.weight(.semibold))
@@ -37,8 +37,10 @@ struct OmarchyCard: View {
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(Desk.accentLight.opacity(0.13), in: Capsule())
                 }
-                Text("Hyprland · Wayland · Metal")
-                    .font(.subheadline).foregroundStyle(Desk.dim)
+                if !installer.installed {
+                    Text("Installs Omarchy, which Rove then changes")
+                        .font(.subheadline).foregroundStyle(Desk.dim)
+                }
             }
             OmarchyResourceSettings()
             if Device.isPad {
@@ -57,7 +59,7 @@ struct OmarchyCard: View {
                 Text(jitNote).font(.footnote).foregroundStyle(Desk.dim)
                 Button("Turn On JIT", action: turnOnJIT).buttonStyle(DeskButtonStyle())
             } else {
-                Button { start(nil) } label: { Label("Start Omarchy", systemImage: "play.fill") }
+                Button { start(nil) } label: { Label("Start Linux", systemImage: "play.fill") }
                     .buttonStyle(DeskButtonStyle())
             }
         }

@@ -162,6 +162,8 @@ final class JITCoordinator: ObservableObject {
     static let autoEnableKey = "henge.jit.autoEnable"
     static var autoEnable: Bool { UserDefaults.standard.object(forKey: autoEnableKey) as? Bool ?? LoopbackVPN.isBuiltIn }
     private var autoTried = false
+    /// JIT was asked for at launch, with nothing tapped, so Linux may start by itself too.
+    private(set) var enabledAtLaunch = false
 
     /// A Henge TrollStore installed asks TrollStore for JIT each time it opens without it (#135), unless turned off in Settings:
     /// TrollStore attaches to the running Henge for a moment, with nothing to tap.
@@ -256,6 +258,7 @@ final class JITCoordinator: ObservableObject {
             log("JIT at launch is on, but built-in StikJIT is not available or not paired; skipped")
             return
         }
+        enabledAtLaunch = true
         // Only launch automation selects the method. A manual handoff preserves Automatic.
         method = .builtIn
         let tunnels = JITTunnels.current

@@ -11,7 +11,7 @@ struct HomeView: View {
     @State private var picking = false
     @State private var jitReady = JITBootstrap.ready
     @State private var chosen: UUID?
-    @State private var showOmarchy = false
+    @State private var showOmarchy = OmarchyInstaller.onlyMachine != nil
 
     /// The Mac on show: the one picked, or the one used last.
     private var mac: VirtualMac? {
@@ -26,7 +26,7 @@ struct HomeView: View {
                     if OmarchyInstaller.bundled != nil {
                         Picker("Operating system", selection: $showOmarchy) {
                             Text("macOS").tag(false)
-                            Text("Omarchy").tag(true)
+                            Text("Linux").tag(true)
                         }
                         .pickerStyle(.segmented)
                     }
@@ -55,7 +55,7 @@ struct HomeView: View {
                 .deskColumn()
             }
             .background(Desk.page)
-            .navigationTitle("henge-ngx")
+            .navigationTitle("Rove")
             .navigationDestination(for: VirtualMac.self) { MacSettingsView(mac: $0) }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
