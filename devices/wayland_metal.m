@@ -110,10 +110,11 @@ struct trace {
     uint32_t period; /* nanoseconds between refreshes */
     double refreshedAt; /* under irqLock */
     unsigned skipped; /* refreshes since a request, while frames wait for the screen */
-    _Atomic int showing; /* frames on their way to the screen */
+    _Atomic int drawing, showing; /* frames the guest sent, and frames on their way to the screen */
     _Atomic double input; /* when a finger or pointer last moved */
     _Atomic double slowUntil; /* frames too heavy for 120 Hz */
-    double cost; /* recent seconds of guest work for a frame, leaning to the worst */
+    double cost; /* recent seconds of guest work for a frame */
+    int slowFrames; /* in a row on the GPU */
     _Atomic bool lost;
     unsigned errors;
     id pacer; /* HengePacer */
@@ -342,7 +343,9 @@ static bool has_picture(id<MTLTexture> texture) {
         if (shown && has_picture(shown)) self->painted = true;
         if (buffer.status == MTLCommandBufferStatusError) [self dropped:buffer.error];
         else self->errors = 0;
-        if (buffer.GPUEndTime - buffer.GPUStartTime > 0.007) self->slowUntil = CACurrentMediaTime() + 1;
+        /* The first frames after a pause find the GPU at its lowest speed. */
+        self->slowFrames = buffer.GPUEndTime - buffer.GPUStartTime > 0.007 ? self->slowFrames + 1 : 0;
+        if (self->slowFrames > 5) self->slowUntil = CACurrentMediaTime() + 1;
         self->finished = number;
         self->stagingUsed &= ~(1u << staged);
         dispatch_semaphore_signal(self->slots);
@@ -529,9 +532,11 @@ static int refresh(HengeWaylandDisplay *d, double period, double when) {
     if (period > 0) d->period = (uint32_t)(period * 1e9);
     os_unfair_lock_lock(&d->irqLock);
     int waiting = d->armed ? LATE_FRAME : NO_FRAME;
-    /* Two frames in line for the screen would stay two, and lag behind the
-       finger, for as long as it moves. Sit one out. */
-    if (waiting && (d->showing < 2 || ++d->skipped > 3)) {
+    /* A frame takes 17 ms to reach the screen, one refresh at 60 Hz and two
+       at 120. More in line would stay in line, and lag behind the finger, for
+       as long as it moves. Sit one out. */
+    int most = period < 0.012 ? 3 : 2;
+    if (waiting && (d->drawing + d->showing < most || ++d->skipped > 3)) {
         waiting = FRAME;
         d->skipped = 0;
         d->armed = NO;
@@ -877,7 +882,7 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
     if (off == HM_REFRESH) {
         if (!value) { update_irq(d, -1, -1, 0); return; }
         double work = value / 1e6;
-        d->cost = MAX(work, 0.9 * d->cost + 0.1 * work);
+        d->cost = 0.8 * d->cost + 0.2 * work;
         if (d->cost > 0.006) d->slowUntil = CACurrentMediaTime() + 1;
         [d askForRefresh];
         return;
@@ -1003,8 +1008,11 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
                 t->open = (struct frame_trace){0};
             }
         }
+        bool present = value & HM_PRESENT;
+        d->drawing += present;
         dispatch_async(d->work, ^{
-            @autoreleasepool { [d render:data length:length count:count present:(value & HM_PRESENT) != 0 slot:slot number:number trace:frame]; }
+            @autoreleasepool { [d render:data length:length count:count present:present slot:slot number:number trace:frame]; }
+            d->drawing -= present;
         });
     }
 }

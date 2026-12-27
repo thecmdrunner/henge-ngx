@@ -280,12 +280,13 @@ static void test_refresh(HvWayland *gpu) {
     usleep(30000);
     assert(raised && hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 8333333);
     hv_wayland_write(gpu, HM_REFRESH, 0, 4);
-    hv_wayland_write(gpu, HM_REFRESH, 9000, 4); /* but not for frames that would miss it */
-    usleep(60000);
-    assert(raised);
-    hv_wayland_write(gpu, HM_REFRESH, 9000, 4);
-    usleep(60000);
-    assert(raised && hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 16666666);
+    for (int i = 0; i < 8; i++) { /* but not for frames that keep missing it */
+        hv_wayland_write(gpu, HM_REFRESH, 9000, 4);
+        usleep(30000);
+        assert(raised && (i || hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 8333333));
+        if (i < 7) hv_wayland_write(gpu, HM_REFRESH, 0, 4);
+    }
+    assert(hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 16666666);
     hv_wayland_write(gpu, HM_REFRESH, 0, 4);
     /* A resize keeps the line up when a refresh is acknowledged. */
     uint32_t view = hv_wayland_read(gpu, HM_SCALED_VIEWPORT, 4);
