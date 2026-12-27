@@ -37,9 +37,9 @@ endif
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem $(B)/test_stream $(B)/test_hot_loops $(B)/test_native_calls \
         $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_dt_fixup $(B)/test_csr $(B)/test_shutdown $(B)/test_guest_clock $(B)/test_net_wait $(B)/test_share \
         $(B)/test_vt_encoder $(B)/test_vt_host $(B)/test_pvg_hash $(B)/test_platform $(B)/test_serial $(B)/test_legacy_vmm \
-        $(B)/test_guest_sleep $(B)/test_guest_assertions $(B)/test_saved_session $(B)/test_app_switch $(B)/test_engine_tuning $(B)/test_session_start \
-        $(B)/test_hvsparse $(B)/test_machine_files $(B)/test_photo_export $(B)/test_session_memory $(B)/test_arch_display \
-        $(B)/test_arch_resources $(B)/test_mac_display $(B)/test_tailscale_restore
+        $(B)/test_guest_assertions $(B)/test_engine_tuning \
+        $(B)/test_hvsparse $(B)/test_arch_display \
+        $(B)/test_arch_resources $(B)/test_tailscale_restore
 
 all: $(TESTS) $(B)/hengevm $(B)/hengevm-ref $(B)/hvsparse
 
@@ -216,28 +216,7 @@ $(B)/test_vt_host: tests/test_vt_host.c devices/vt_api.c | $(B)
 $(B)/test_vt_direct: tests/test_vt_direct.m $(B)/vt_encoder.o $(B)/vt_direct.o
 	$(CC) $(CFLAGS) -fobjc-arc $^ $(VIDEO_LIBS) -framework Foundation -framework IOSurface -o $@
 
-$(B)/test_guest_sleep: ios/Henge/GuestSleep.swift tests/test_guest_sleep.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-$(B)/test_machine_files: ios/Henge/MachineFiles.swift tests/test_machine_files.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-$(B)/test_photo_export: ios/Henge/PhotoExportBatch.swift ios/Henge/ExportJob.swift tests/test_photo_export.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-$(B)/test_app_switch: ios/Henge/AppSwitch.swift tests/test_app_switch.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
 $(B)/test_engine_tuning: ios/Henge/EngineTuning.swift tests/test_engine_tuning.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-$(B)/test_session_start: ios/Henge/SessionStart.swift tests/test_session_start.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-$(B)/test_session_memory: ios/Henge/SessionMemory.swift tests/test_session_memory.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-$(B)/test_saved_session: ios/Henge/SavedSession.swift tests/test_saved_session.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 
 $(B)/test_guest_assertions: tests/test_guest_assertions.m tools/guest-sleep.h | $(B)
@@ -474,16 +453,6 @@ $(B)/install.o: host/install.c host/*.h devices/*.h | $(B)
 restore-objs: $(RESTORE_OBJ)
 .PHONY: restore-objs
 
-$(B)/test_scroll_fingers: ios/Henge/ScrollFingers.swift ios/Henge/ScrollWheel.swift tests/test_scroll_fingers.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-test-scroll: $(B)/test_scroll_fingers
-	$(B)/test_scroll_fingers
-.PHONY: test-scroll
-
-$(B)/test_mac_display: ios/Henge/VirtualMac.swift ios/Henge/MacDisplayLayout.swift tests/test_mac_display.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
 $(B)/test_arch_display: ios/Henge/ArchDisplayLayout.swift tests/test_arch_display.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 
@@ -518,35 +487,6 @@ test-arch-pointer: $(B)/test_arch_pointer $(B)/test_physical_mouse_buttons
 	$(B)/test_physical_mouse_buttons
 .PHONY: test-arch-pointer
 
-# Session-owned display routing, independent of JIT, Metal and a connected monitor.
-$(B)/test_display_targets: ios/Henge/DisplayTargetSelection.swift tests/test_display_targets.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-# The router's hand-off to the engine, with the engine call recorded instead of made.
-$(B)/test_display_router: ios/Henge/DisplayRouter.swift ios/Henge/DisplayTargetSelection.swift tests/test_display_router.swift tests/display_engine_stub.h | $(B)
-	xcrun --sdk macosx swiftc -import-objc-header tests/display_engine_stub.h $(filter %.swift,$^) -o $@
-
-# Which external screen shows the Mac before iOS 27, for any order of session and plug events.
-$(B)/test_external_screen_plan: ios/Henge/ExternalScreenPlan.swift tests/test_external_screen_plan.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-# The glue: fake screens and a real router, to check what each screen is told and what the engine draws.
-$(B)/test_legacy_external_display: ios/Henge/LegacyExternalDisplay.swift ios/Henge/ExternalScreenPlan.swift ios/Henge/MacPresentation.swift ios/Henge/DisplayRouter.swift ios/Henge/DisplayTargetSelection.swift tests/test_legacy_external_display.swift tests/display_engine_stub.h | $(B)
-	xcrun --sdk macosx swiftc -import-objc-header tests/display_engine_stub.h $(filter %.swift,$^) -o $@
-
-# Info.plist must declare the external display scene role with ExternalDisplaySceneDelegate, or iOS 17-26 never offer the display.
-$(B)/test_scene_manifest: tests/test_scene_manifest.swift | $(B)
-	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
-
-test-display-routing: $(B)/test_mac_display $(B)/test_display_targets $(B)/test_display_router $(B)/test_external_screen_plan $(B)/test_legacy_external_display $(B)/test_scene_manifest
-	$(B)/test_mac_display
-	$(B)/test_display_targets
-	$(B)/test_display_router
-	$(B)/test_external_screen_plan
-	$(B)/test_legacy_external_display
-	$(B)/test_scene_manifest ios/Henge/Info.plist ios/Henge/ExternalDisplaySceneDelegate.swift
-.PHONY: test-display-routing
-
 # What the JIT setup tells the user and when it retries by itself, for each kind of network path and helper error.
 $(B)/test_jit_advice: ios/Henge/JIT/JITNetworkAdvice.swift tests/test_jit_advice.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
@@ -569,22 +509,6 @@ $(B)/test_tailscale_restore: ios/Henge/JIT/TailscaleRestore.swift tests/test_tai
 test-tailscale-restore: $(B)/test_tailscale_restore
 	$(B)/test_tailscale_restore
 .PHONY: test-tailscale-restore
-
-# The host identity table and the icon-snapping for the guest's About This Mac.
-$(B)/test_device_identity: ios/Henge/DeviceIdentity.swift tests/test_device_identity.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-test-identity: $(B)/test_device_identity
-	$(B)/test_device_identity
-.PHONY: test-identity
-
-# Physical keyboard shortcut mapping and focus-loss cleanup, without an iOS device.
-$(B)/test_hardware_shortcuts: ios/Henge/HardwareShortcutMapper.swift tests/test_hardware_shortcuts.swift | $(B)
-	xcrun --sdk macosx swiftc $^ -o $@
-
-test-hardware-shortcuts: $(B)/test_hardware_shortcuts
-	$(B)/test_hardware_shortcuts
-.PHONY: test-hardware-shortcuts
 
 # What one replay submit costs, with no guest: hand-built execs, timed. Needs a
 # GPU, so not in `make test` (as test_pvg_lifecycle is not).

@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// The signed app pins the Omarchy ZIP. Browsing Machines never creates a directory
+/// The signed app pins the Omarchy ZIP. Opening the app never creates a directory
 /// or contacts the server. Installation and ordinary boots are separate.
 struct OmarchyInstaller: Sendable {
     enum Source: Sendable {
@@ -45,11 +45,11 @@ struct OmarchyInstaller: Sendable {
         manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: index))
         guard (1...(5 << 30)).contains(manifest.bytes), manifest.sha256.utf8.count == 64,
               manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            throw Failure("Invalid Omarchy installer information.")
+            throw Failure("This copy of Rove is incomplete. Install it again.")
         }
         if let url = manifest.url {
             guard url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else {
-                throw Failure("Invalid Omarchy download address.")
+                throw Failure("This copy of Rove is incomplete. Install it again.")
             }
         }
     }
@@ -89,7 +89,7 @@ struct OmarchyInstaller: Sendable {
         let info = try disk.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true,
               let size = info.fileSize, size >= Int(Self.imageBytes) else {
-            throw Failure("The existing Omarchy disk has an unexpected size or type. henge-ngx has kept it unchanged.")
+            throw Failure("Linux’s disk has an unexpected size or type. Rove has kept it unchanged.")
         }
     }
 
@@ -100,7 +100,7 @@ struct OmarchyInstaller: Sendable {
                         progress: @escaping @Sendable (Progress) -> Void) throws {
         let info = try input.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard info.isRegularFile == true, info.fileSize == Int(manifest.bytes) else {
-            throw Failure("The ZIP has the wrong size. Select the complete Omarchy installer for this version of henge-ngx.")
+            throw Failure("That file has the wrong size. Choose the complete Linux ZIP for this version of Rove.")
         }
         let source = try FileHandle(forReadingFrom: input)
         defer { try? source.close() }
@@ -126,7 +126,7 @@ struct OmarchyInstaller: Sendable {
         try target?.synchronize()
         let digest = sha.finalize().map { String(format: "%02x", $0) }.joined()
         guard bytes == manifest.bytes, digest == manifest.sha256 else {
-            throw Failure("This ZIP doesn’t match the Omarchy installer for this build. Download it again or choose the matching ZIP in Files.")
+            throw Failure("The Linux download is damaged or for another version of Rove. Try again.")
         }
     }
 
@@ -139,12 +139,12 @@ struct OmarchyInstaller: Sendable {
             read = Result { try verify(local, copyingTo: copy, progress: progress) }
         }
         if let error { throw error }
-        guard let read else { throw Failure("henge-ngx couldn’t read the file. Try downloading it in Files first.") }
+        guard let read else { throw Failure("Rove couldn’t read the file. Try downloading it in Files first.") }
         try read.get()
     }
 
     private func download(progress: @escaping @Sendable (Progress) -> Void) async throws {
-        guard let url = manifest.url else { throw Failure("Choose the Omarchy installer ZIP in Files.") }
+        guard let url = manifest.url else { throw Failure("Choose the Linux ZIP in Files.") }
         if received > manifest.bytes { try discardDownload() }
         if received < manifest.bytes {
             progress(.downloading(received, manifest.bytes))
@@ -167,9 +167,8 @@ struct OmarchyInstaller: Sendable {
         }
     }
 
-    /// One setup owns the Machines overlay until all file operations finish.
-    /// The new disk and boot files become visible together. A Mac, its saved
-    /// memory and a previously installed Linux disk are never replaced.
+    /// The new disk and boot files become visible together. A previously
+    /// installed Linux disk is never replaced.
     func install(from source: Source, progress: @escaping @Sendable (Progress) -> Void) async throws {
         let fm = FileManager.default
         try Task.checkCancellation()
@@ -178,7 +177,7 @@ struct OmarchyInstaller: Sendable {
             try validateDisk()
             if installed { return }
         } else if fm.fileExists(atPath: directory.path) {
-            throw Failure("The existing Omarchy folder contains no usable disk. henge-ngx kept the folder unchanged.")
+            throw Failure("Rove found a Linux folder without a usable disk. It has kept the folder unchanged.")
         }
         try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
         var folder = workspace
@@ -202,9 +201,9 @@ struct OmarchyInstaller: Sendable {
         }
         let required = (neededGiB << 30) - retained
         if let bytes = free.volumeAvailableCapacityForImportantUsage, bytes < required {
-            let purpose = repair ? "to restore the Omarchy startup files" : "for Omarchy, including guest memory"
+            let purpose = repair ? "to repair Linux" : "for Linux"
             let amount = ByteCountFormatter.string(fromByteCount: required, countStyle: .file)
-            throw Failure("Allow \(amount) of free storage \(purpose).")
+            throw Failure("Free up storage first. Rove needs \(amount) \(purpose).")
         }
         var stage = workspace.appendingPathComponent("Machine", isDirectory: true)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -232,7 +231,7 @@ struct OmarchyInstaller: Sendable {
             return 0
         }
         try Task.checkCancellation()
-        guard extracted == 0 else { throw Failure("henge-ngx couldn’t extract the installer. Check free space and try again.") }
+        guard extracted == 0 else { throw Failure("Rove couldn’t unpack Linux. Check free space and try again.") }
         if repair {
             for target in [kernel, tree] where !fm.fileExists(atPath: target.path) {
                 try fm.moveItem(at: stage.appendingPathComponent(target.lastPathComponent), to: target)
@@ -246,7 +245,7 @@ struct OmarchyInstaller: Sendable {
                 return 0
             }
             try Task.checkCancellation()
-            guard result == 0 else { throw Failure("henge-ngx couldn’t prepare the Omarchy disk. Check free space and try again.") }
+            guard result == 0 else { throw Failure("Rove couldn’t prepare Linux’s disk. Check free space and try again.") }
             try fm.removeItem(at: seed)
             try fm.moveItem(at: stage, to: directory)
         }

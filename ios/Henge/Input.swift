@@ -1,19 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Types into the Mac. Two invisible views take turns holding the keyboard: one that asks for the
-/// on-screen keyboard, with a row of the Mac's own keys above it, and one that doesn't, so that a
+/// Types into Linux. Two invisible views take turns holding the keyboard: one that asks for the
+/// on-screen keyboard, with a row of the keys it lacks above it, and one that doesn't, so that a
 /// hardware keyboard works whether or not that is open.
 struct KeyboardCatcher: UIViewRepresentable {
     @Binding var active: Bool
-    var forLinux = false
 
-    func makeUIView(context: Context) -> Holder {
-        let view = Holder()
-        view.listener.forLinux = forLinux
-        view.typer.forLinux = forLinux
-        return view
-    }
+    func makeUIView(context: Context) -> Holder { Holder() }
 
     func updateUIView(_ view: Holder, context: Context) {
         view.typer.onHide = { active = false }
@@ -44,30 +38,25 @@ struct KeyboardCatcher: UIViewRepresentable {
             if let hiding { NotificationCenter.default.removeObserver(hiding) }
         }
 
-        /// iPadOS's own hide-keyboard key closes the keyboard without asking the app, which then went on
-        /// keeping the Mac small, with room for a keyboard that was gone. Stop typing as the row's button does.
+        /// iPadOS's own hide-keyboard key closes the keyboard without asking the app. Stop typing as the row's button does.
         /// A sheet taking the keyboard isn't that: it is handed back when the sheet closes.
         private func keyboardHid() {
             guard typing, let window, window.rootViewController?.presentedViewController == nil else { return }
-            if typer.forLinux {
-                // iPadOS briefly hides and re-presents the keyboard while
-                // rotating. Don't resign the editing responder in between.
-                let wasWide = keyboardWasWide
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    guard let self, self.typing, let window = self.window,
-                          window.rootViewController?.presentedViewController == nil
-                    else { return }
-                    let wide = window.bounds.width > window.bounds.height
-                    if let wasWide, wide != wasWide {
-                        self.keyboardWasWide = wide
-                        self.takeKeyboard()
-                        return
-                    }
-                    self.typer.onHide()
+            // iPadOS briefly hides and re-presents the keyboard while
+            // rotating. Don't resign the editing responder in between.
+            let wasWide = keyboardWasWide
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, self.typing, let window = self.window,
+                      window.rootViewController?.presentedViewController == nil
+                else { return }
+                let wide = window.bounds.width > window.bounds.height
+                if let wasWide, wide != wasWide {
+                    self.keyboardWasWide = wide
+                    self.takeKeyboard()
+                    return
                 }
-                return
+                self.typer.onHide()
             }
-            typer.onHide()
         }
 
         override func didMoveToWindow() {
@@ -79,7 +68,7 @@ struct KeyboardCatcher: UIViewRepresentable {
         func takeKeyboard() {
             guard let window, window.rootViewController?.presentedViewController == nil else { return }
             if !typing { keyboardWasWide = nil }
-            if typer.forLinux && typing && keyboardWasWide == nil {
+            if typing && keyboardWasWide == nil {
                 keyboardWasWide = window.bounds.width > window.bounds.height
             }
             let holder: UIView = typing ? typer : listener
@@ -89,23 +78,22 @@ struct KeyboardCatcher: UIViewRepresentable {
 
     /// Whichever view holds the keyboard hears a hardware keyboard's keys here.
     class KeyListener: UIView {
-        var forLinux = false
         override var canBecomeFirstResponder: Bool { true }
-        /// Fingers belong to the session (they drive the Mac's trackpad), not to iPadOS's undo/copy/paste bar.
+        /// Fingers belong to the session (they touch the desktop), not to iPadOS's undo/copy/paste bar.
         override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            let rest = HardwareKeys.send(presses, down: true, macShortcuts: !forLinux)
+            let rest = HardwareKeys.send(presses, down: true)
             if !rest.isEmpty { super.pressesBegan(rest, with: event) }
         }
 
         override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            let rest = HardwareKeys.send(presses, down: false, macShortcuts: !forLinux)
+            let rest = HardwareKeys.send(presses, down: false)
             if !rest.isEmpty { super.pressesEnded(rest, with: event) }
         }
 
         override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            let rest = HardwareKeys.send(presses, down: false, macShortcuts: !forLinux)
+            let rest = HardwareKeys.send(presses, down: false)
             if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
         }
     }
@@ -113,7 +101,7 @@ struct KeyboardCatcher: UIViewRepresentable {
     final class CatcherView: KeyListener, UIKeyInput {
         var onHide: () -> Void = {}
         private lazy var row: UIHostingController<ModifierRow> = {
-            let host = UIHostingController(rootView: ModifierRow(hide: { [weak self] in self?.onHide() }, forLinux: forLinux))
+            let host = UIHostingController(rootView: ModifierRow(hide: { [weak self] in self?.onHide() }))
             host.sizingOptions = []
             host.view.backgroundColor = .clear
             host.view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 56)
@@ -143,7 +131,7 @@ struct KeyboardCatcher: UIViewRepresentable {
     }
 }
 
-/// Linux input key codes, which the Mac's keyboard device takes.
+/// Linux input key codes, which the guest's keyboard device takes.
 enum Keys {
     static let backspace: UInt16 = 14
     static let shift: UInt16 = 42
@@ -179,14 +167,7 @@ enum Keys {
         if shifted { henge_vm_key(shift, 0) }
     }
 
-    /// A letter (or space) with a modifier held.
-    static func chord(_ modifier: UInt16, _ c: Character) {
-        henge_vm_key(modifier, 1)
-        type(c)
-        henge_vm_key(modifier, 0)
-    }
-
-    /// Capture before the first delay. A view can outlive a Mac during a pause, relaunch or switch.
+    /// Capture before the first delay. A view can outlive a Linux during a pause or restart.
     struct TextTarget {
         let generation = henge_vm_generation()
         var press = henge_vm_press_serial()
@@ -198,11 +179,7 @@ enum Keys {
         }
     }
 
-    static func canType(_ text: String) -> Bool {
-        text.allSatisfy { $0.isASCII && ($0.isLetter || plain[$0] != nil || shifted[$0] != nil) }
-    }
-
-    /// One character at a time, for what the Mac has to keep up with.
+    /// One character at a time, for what Linux has to keep up with.
     @MainActor static func typeSlowly(_ text: String, into target: TextTarget = TextTarget()) async {
         var target = target
         for c in text {
@@ -221,7 +198,7 @@ enum Keys {
     }
 }
 
-/// ⌃, ⌥ and ⌘ stay down from a tap until the next key or click, so a shortcut takes one finger.
+/// Ctrl, Alt and Super stay down from a tap until the next key or click, so a shortcut takes one finger.
 final class StickyKeys: ObservableObject {
     static let shared = StickyKeys()
     @Published private(set) var down: Set<UInt16> = []
@@ -246,16 +223,15 @@ final class StickyKeys: ObservableObject {
 /// The keys an on-screen keyboard doesn't have, in the slot above it.
 struct ModifierRow: View {
     let hide: () -> Void
-    var forLinux = false
     @ObservedObject private var sticky = StickyKeys.shared
 
     var body: some View {
         HStack(spacing: 5) {
             HeldKey(label: "esc", code: Keys.escape)
             HeldKey(label: "tab", code: Keys.tab)
-            modifier(forLinux ? "Ctrl" : "⌃", Keys.control, "Control")
-            modifier(forLinux ? "Alt" : "⌥", Keys.option, forLinux ? "Alt" : "Option")
-            modifier(forLinux ? "Super" : "⌘", Keys.command, forLinux ? "Super" : "Command")
+            modifier("Ctrl", Keys.control, "Control")
+            modifier("Alt", Keys.option, "Alt")
+            modifier("Super", Keys.command, "Super")
             HeldKey(label: "←", code: Keys.left)
             HeldKey(label: "↑", code: Keys.up)
             HeldKey(label: "↓", code: Keys.down)
@@ -263,9 +239,9 @@ struct ModifierRow: View {
             Button(action: hide) {
                 Image(systemName: "keyboard.chevron.compact.down")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Desk.text)
+                    .foregroundStyle(Theme.text)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             .accessibilityLabel("Hide keyboard")
         }
@@ -284,15 +260,15 @@ struct ModifierRow: View {
                 .font(.system(size: 15, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
-                .foregroundStyle(on ? Color.white : Desk.text)
+                .foregroundStyle(on ? Theme.base : Theme.text)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(on ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(on ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .accessibilityLabel(name)
     }
 }
 
-/// A key that goes down when touched and up when let go, so holding it repeats as on a Mac.
+/// A key that goes down when touched and up when let go, so holding it repeats.
 private struct HeldKey: View {
     let label: String
     let code: UInt16
@@ -301,9 +277,9 @@ private struct HeldKey: View {
     var body: some View {
         Text(label)
             .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Desk.text)
+            .foregroundStyle(down ? Theme.base : Theme.text)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(down ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(down ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)

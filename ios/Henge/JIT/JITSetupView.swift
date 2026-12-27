@@ -24,7 +24,7 @@ struct JITSetupFlow: View {
     var body: some View {
         NavigationStack(path: $path) {
             choose
-                .hengeDestination(for: Step.self) { step in
+                .navigationDestination(for: Step.self) { step in
                     switch step {
                     case .pairOnDevice: pairOnDevice
                     case .importFile: importFile
@@ -67,7 +67,7 @@ struct JITSetupFlow: View {
 
     private var choose: some View {
         page(symbol: "bolt.fill", title: "Turn on JIT",
-             subtitle: "A Mac needs memory it can write and then run, which on iOS only an attached "
+             subtitle: "Linux needs memory it can write and then run, which on iOS only an attached "
                      + "debugger can grant. Choose how your \(device) gets one.") {
             VStack(spacing: 10) {
                 let builtIn = HengeBuiltInJIT.unavailableReason
@@ -106,7 +106,7 @@ struct JITSetupFlow: View {
         } actions: {
             Button("Not now") { close() }
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Theme.textDim)
+                .foregroundStyle(Theme.muted)
         }
     }
 
@@ -118,21 +118,21 @@ struct JITSetupFlow: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 34, height: 34)
-                    .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Theme.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
-                    Text(detail).font(.system(size: 13)).foregroundStyle(Theme.textDim)
+                    Text(detail).font(.system(size: 13)).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: done ? "checkmark.circle.fill" : "chevron.right")
                     .font(.system(size: done ? 18 : 13, weight: .semibold))
-                    .foregroundStyle(done ? .green : Theme.textDim.opacity(0.7))
+                    .foregroundStyle(done ? .green : Theme.muted.opacity(0.7))
             }
             .padding(14)
             .contentShape(Rectangle())
-            .hengeCard()
+            .card(raised: true)
         }
         .buttonStyle(CardButtonStyle())
         .disabled(!enabled)
@@ -161,7 +161,7 @@ struct JITSetupFlow: View {
                       done: pairedOnDevice)
                 point(4, "Come back to Rove.", done: pairedOnDevice)
             }
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
             pairingStatus
         } actions: {
             switch pairing.phase {
@@ -169,14 +169,14 @@ struct JITSetupFlow: View {
                 Button { pairing.start() } label: {
                     Label("Start pairing", systemImage: "dot.radiowaves.left.and.right")
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(PillButtonStyle())
             case .waiting, .pin:
                 Button("Cancel pairing", role: .cancel) { pairing.cancel() }
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Theme.textDim)
+                    .foregroundStyle(Theme.muted)
             case .paired:
                 Button("Continue") { path.append(afterPairing) }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(PillButtonStyle())
             }
         }
     }
@@ -204,18 +204,18 @@ struct JITSetupFlow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
         case .pin(let pin):
             VStack(spacing: 8) {
                 Text("Enter this code on your \(device)").font(.system(size: 14))
-                    .foregroundStyle(Theme.textDim)
+                    .foregroundStyle(Theme.muted)
                 Text(pin).font(.system(size: 40, weight: .bold, design: .monospaced)).tracking(6)
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
                     .accessibilityLabel("Pairing code \(pin.map(String.init).joined(separator: " "))")
             }
             .frame(maxWidth: .infinity)
-            .padding(18).hengeCard(high: true)
+            .padding(18).card(raised: true)
         case .paired(let name):
             outcome("Paired with \(name)", ok: true)
         case .failed(let message):
@@ -236,19 +236,19 @@ struct JITSetupFlow: View {
                       done: jit.pairingSource == .imported)
                 point(3, "Tap **Choose pairing file** and pick it.", done: jit.pairingSource == .imported)
             }
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
             Label("The pairing file stays in Rove's Documents folder and is only sent to Rove's own helper.",
                   systemImage: "lock.fill")
-                .font(.system(size: 13)).foregroundStyle(Theme.textDim)
+                .font(.system(size: 13)).foregroundStyle(Theme.muted)
             if let error = jit.error { outcome(error, ok: false) }
         } actions: {
             if jit.pairingSource == .imported {
-                Button("Continue") { path.append(afterPairing) }.buttonStyle(PrimaryButtonStyle())
+                Button("Continue") { path.append(afterPairing) }.buttonStyle(PillButtonStyle())
                 Button("Choose another file") { importing = true }
                     .font(.system(size: 15, weight: .medium))
             } else {
                 Button { importing = true } label: { Label("Choose pairing file", systemImage: "folder") }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(PillButtonStyle())
             }
         }
     }
@@ -262,10 +262,10 @@ struct JITSetupFlow: View {
                 point(1, "Tap **Connect LocalDevVPN**. It switches the VPN on and comes straight back to Rove.")
                 point(2, "Leave it connected whenever you turn JIT on.")
             }
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
         } actions: {
             Button(LoopbackVPN.actionTitle) { jit.connectVPN() }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(PillButtonStyle())
             Button("It's connected") { path.append(.enable) }
                 .font(.system(size: 15, weight: .medium))
         }
@@ -285,7 +285,7 @@ struct JITSetupFlow: View {
                       done: jit.prepared || attached)
                 point(2, "Tap **Enable JIT**. Rove's helper attaches, and Linux can start.", done: attached)
             }
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
 
             if jit.busy {
                 HStack(spacing: 11) {
@@ -293,7 +293,7 @@ struct JITSetupFlow: View {
                     Text(jit.status ?? "Working…").font(.system(size: 14)).foregroundStyle(Theme.text)
                     Spacer(minLength: 0)
                 }
-                .padding(16).hengeCard(high: true)
+                .padding(16).card(raised: true)
             } else if attached {
                 outcome("JIT is on. Linux can start.", ok: true)
             } else if let error = jit.error {
@@ -322,14 +322,14 @@ struct JITSetupFlow: View {
             }
         } actions: {
             if attached {
-                Button("Done") { close() }.buttonStyle(PrimaryButtonStyle())
+                Button("Done") { close() }.buttonStyle(PillButtonStyle())
             } else if jit.prepared {
                 Button { jit.enableBuiltIn() } label: { Label("Enable JIT", systemImage: "bolt.fill") }
-                    .buttonStyle(PrimaryButtonStyle(enabled: !jit.busy))
+                    .buttonStyle(PillButtonStyle())
                     .disabled(jit.busy)
             } else {
                 Button("Check setup") { jit.prepareBuiltIn() }
-                    .buttonStyle(PrimaryButtonStyle(enabled: !jit.busy))
+                    .buttonStyle(PillButtonStyle())
                     .disabled(jit.busy)
             }
         }
@@ -346,16 +346,16 @@ struct JITSetupFlow: View {
                       done: JITBootstrap.isStikDebugInstalled)
                 point(2, "Import this \(device)'s pairing file into StikDebug.")
                 point(3, "Install and connect [LocalDevVPN](\(LoopbackVPN.appStore.absoluteString)).")
-                point(4, "Whenever you start a Mac, Rove opens StikDebug, which attaches and comes back.")
+                point(4, "Whenever you start Linux, Rove opens StikDebug, which attaches and comes back.")
             }
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
         } actions: {
             Button("Use StikDebug") {
                 jit.method = .stikDebug
                 HengeLog.log("ui", "JIT method set to StikDebug")
                 close()
             }
-            .buttonStyle(PrimaryButtonStyle())
+            .buttonStyle(PillButtonStyle())
         }
     }
 
@@ -366,17 +366,17 @@ struct JITSetupFlow: View {
              subtitle: "TrollStore can enable JIT for apps it installed, with no pairing file, "
                      + "VPN or computer.") {
             VStack(alignment: .leading, spacing: 14) {
-                point(1, "Install henge-ngx.tipa through TrollStore, on an iOS version TrollStore supports. It carries the "
+                point(1, "Install Rove.tipa through TrollStore, on an iOS version TrollStore supports. It carries the "
                        + "entitlements TrollStore keeps, so the same file works there and in a sideloader.",
                       done: JITBootstrap.isInstalledWithTrollStore)
                 point(2, "In TrollStore's Settings, turn on URL Scheme. TrollStore ignores enable-jit requests without it.")
-                point(3, "Whenever a Mac starts, Rove asks TrollStore to enable JIT. TrollStore opens Rove, "
+                point(3, "Whenever Linux starts, Rove asks TrollStore to enable JIT. TrollStore opens Rove, "
                        + "attaches to it for a moment and lets go, which leaves it allowed to run code it wrote.")
             }
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
             if !JITBootstrap.isTrollStoreInstalled {
                 Label("TrollStore was not found on this \(device). It installs on iOS 14.0 to 17.0.", systemImage: "info.circle")
-                    .font(.system(size: 13)).foregroundStyle(Theme.textDim)
+                    .font(.system(size: 13)).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } actions: {
@@ -385,7 +385,7 @@ struct JITSetupFlow: View {
                 HengeLog.log("ui", "JIT method set to TrollStore")
                 close()
             }
-            .buttonStyle(PrimaryButtonStyle())
+            .buttonStyle(PillButtonStyle())
         }
     }
 
@@ -401,13 +401,13 @@ struct JITSetupFlow: View {
                 point(3, "Close Rove completely and open it again. The setting applies to apps as they start.",
                       done: JITBootstrap.debuggedAtLaunch)
             }
-            .padding(16).hengeCard()
+            .padding(16).card(raised: true)
             if JITBootstrap.debuggedAtLaunch {
                 Label("Rove was marked as debugged when it opened, so JIT is on.", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 13)).foregroundStyle(.green)
             } else if !JITBootstrap.isJailbroken {
                 Label("No jailbreak was found on this \(device).", systemImage: "info.circle")
-                    .font(.system(size: 13)).foregroundStyle(Theme.textDim)
+                    .font(.system(size: 13)).foregroundStyle(Theme.muted)
             }
         } actions: {
             Button("Use the jailbreak") {
@@ -415,7 +415,7 @@ struct JITSetupFlow: View {
                 HengeLog.log("ui", "JIT method set to jailbreak")
                 close()
             }
-            .buttonStyle(PrimaryButtonStyle())
+            .buttonStyle(PillButtonStyle())
         }
     }
 
@@ -426,16 +426,16 @@ struct JITSetupFlow: View {
         @ViewBuilder content: () -> Content,
         @ViewBuilder actions: () -> Actions) -> some View {
         ZStack {
-            Theme.backdrop
+            Theme.surface
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Image(systemName: symbol)
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                         .frame(width: 56, height: 56)
-                        .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background(Theme.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     Text(title).font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.text)
-                    Text(subtitle).font(.system(size: 15)).foregroundStyle(Theme.textDim)
+                    Text(subtitle).font(.system(size: 15)).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     content()
                 }
@@ -445,7 +445,7 @@ struct JITSetupFlow: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 12) { actions() }
                 .padding(.horizontal, 22).padding(.top, 10).padding(.bottom, 16)
-                .background(Theme.backdrop)
+                .background(Theme.surface)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -458,7 +458,7 @@ struct JITSetupFlow: View {
     private func point(_ number: Int, _ text: String, done: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 12) {
             ZStack {
-                Circle().fill(done ? Color.green.opacity(0.18) : Theme.accentSoft)
+                Circle().fill(done ? Color.green.opacity(0.18) : Theme.accent.opacity(0.18))
                 if done {
                     Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.green)
                 } else {
@@ -480,6 +480,6 @@ struct JITSetupFlow: View {
             .foregroundStyle(ok ? .green : .red)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14).hengeCard()
+            .padding(14).card(raised: true)
     }
 }

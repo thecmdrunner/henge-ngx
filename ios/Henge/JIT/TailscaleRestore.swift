@@ -46,14 +46,14 @@ struct JITTunnels: Equatable {
 /// reconnect Tailscale on an unrelated launch or a much later foreground event.
 enum TailscaleRestore: Equatable {
     static let enabledKey = "henge.jit.restoreTailscale"
-    static let shortcutName = "Henge Tailscale"
+    static let shortcutName = "Rove Tailscale"
     static let shortcutURL: URL = {
         var url = URLComponents(string: "shortcuts://x-callback-url/run-shortcut")!
         url.queryItems = [
             URLQueryItem(name: "name", value: shortcutName),
-            URLQueryItem(name: "x-success", value: "henge://tailscale/success"),
-            URLQueryItem(name: "x-cancel", value: "henge://tailscale/cancel"),
-            URLQueryItem(name: "x-error", value: "henge://tailscale/error")
+            URLQueryItem(name: "x-success", value: "rove://tailscale/success"),
+            URLQueryItem(name: "x-cancel", value: "rove://tailscale/cancel"),
+            URLQueryItem(name: "x-error", value: "rove://tailscale/error")
         ]
         return url.url!
     }()
@@ -88,7 +88,7 @@ enum TailscaleRestore: Equatable {
 
     /// Ignore all shortcut output, including any text appended to the callback URL.
     mutating func shortcutFailed(onReturn url: URL) -> Bool {
-        guard self == .runningShortcut, url.scheme == "henge", url.host == "tailscale",
+        guard self == .runningShortcut, url.scheme == "rove", url.host == "tailscale",
               ["/success", "/cancel", "/error"].contains(url.path) else { return false }
         self = .idle
         return url.path == "/error"

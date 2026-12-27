@@ -36,18 +36,15 @@ targets:
           - "Henge.entitlements"
           - "Henge.personal.entitlements"
           - "Henge.tunnel.entitlements"
-          - "MacApps.swift"
-          - "MacScreen.swift"
           - "Native/henge-tl.c"
           - "Native/henge-tl-app.m"
+          - "Fonts/*.txt"
           - "AppIcon.icon/**"
           - "AppIcon.icon"
       - path: Henge/Resources
         buildPhase: resources
         excludes:
           - "video-bench.bin"
-      - path: ../tools/guest-audio-routing.sh
-        buildPhase: resources
       # Icon Composer's document: the app icon, which iOS renders in Liquid Glass.
       - path: Henge/AppIcon.icon
         type: file
@@ -83,7 +80,7 @@ targets:
           # The engine (make ios-lib) and what its network needs (scripts/fetch_deps.sh).
           - "-lhengevm"
           - "-lc++"
-          # The installer (tools/build_ios_restore.sh): libirecovery, usbmuxd, idevicerestore and their libraries.
+          # Unpacks the Linux installer (hv_arch_extract). It also still holds the macOS installer, which the app no longer uses.
           - "-lhengerestore"
           - "-lz"
           - "-lslirp"
@@ -127,22 +124,13 @@ targets:
         script: |
           set -e
           cd "$SRCROOT/.."
-          make build/ios/libhengevm.a build/henge-agent.gz build/henge-helper.tar.gz
+          make build/ios/libhengevm.a
           ./tools/build_ios_restore.sh
         basedOnDependencyAnalysis: false
     postBuildScripts:
-      - name: Bundle the Omarchy preview, installer manifest and display support
+      - name: Bundle the installer manifest and display support
         script: |
           bash "$SRCROOT/../tools/omarchy/bundle.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
-        basedOnDependencyAnalysis: false
-      - name: Bundle the Mac helper
-        # What runs inside macOS: the menu bar app (tools/henge-helper.m) and, for a Mac set up before it, the first
-        # clipboard helper (tools/henge-agent.m).
-        script: |
-          set -e
-          cp "$SRCROOT/../build/henge-agent.gz" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/henge-agent.gz"
-          cp "$SRCROOT/../build/henge-helper.tar.gz" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/henge-helper.tar.gz"
-          cp "$SRCROOT/../build/henge-helper.version" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/henge-helper.version"
         basedOnDependencyAnalysis: false
       - name: Embed StikJIT
         # As in Husk: the helper links StikJIT; it lives in the app's Frameworks

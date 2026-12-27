@@ -1,278 +1,20 @@
 import SwiftUI
 import Metal
 import QuartzCore
-import UniformTypeIdentifiers
 
-struct OmarchyCard: View {
-    let installer: OmarchyInstaller
-    let jitReady: Bool
-    let jitNote: String
-    let start: (OmarchyInstaller.Source?) -> Void
-    let turnOnJIT: () -> Void
-    @AppStorage(OmarchyResources.soundKey) private var soundEnabled = true
-    @AppStorage(OmarchyResources.retinaKey) private var retina = true
-    @State private var picking = false
-    @State private var discarding = false
-    @State private var problem: String?
-    @State private var received: Int64 = 0
-    @State private var desktop: UIImage?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let desktop, !installer.installed {
-                Image(uiImage: desktop)
-                    .resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .frame(maxHeight: installer.installed ? 305 : 280)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Linux").font(.title2.bold()).foregroundStyle(Desk.text)
-                    Spacer()
-                    Text("Experimental")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Desk.accentLight)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Desk.accentLight.opacity(0.13), in: Capsule())
-                }
-                if !installer.installed {
-                    Text("Installs Omarchy, which Rove then changes")
-                        .font(.subheadline).foregroundStyle(Desk.dim)
-                }
-            }
-            OmarchyResourceSettings()
-            if Device.isPad {
-                OmarchyDisplaySettings(retina: $retina)
-                    .foregroundStyle(Desk.text)
-            }
-            Toggle(isOn: $soundEnabled) {
-                Label("Audio output", systemImage: soundEnabled ? "speaker.wave.2" : "speaker.slash")
-                    .font(.subheadline)
-            }
-            .foregroundStyle(Desk.text)
-            .tint(Desk.accentLight)
-            if !installer.installed {
-                setup
-            } else if !jitReady {
-                Text(jitNote).font(.footnote).foregroundStyle(Desk.dim)
-                Button("Turn On JIT", action: turnOnJIT).buttonStyle(DeskButtonStyle())
-            } else {
-                Button { start(nil) } label: { Label("Start Linux", systemImage: "play.fill") }
-                    .buttonStyle(DeskButtonStyle())
-            }
-        }
-        .padding(14)
-        .deskCard(radius: 30)
-        .onAppear {
-            received = installer.received
-            desktop = UIImage(contentsOfFile: installer.preview.path)
-        }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip]) { result in
-            do { start(.file(try result.get())) }
-            catch CocoaError.userCancelled { }
-            catch { problem = error.localizedDescription }
-        }
-        .alert("Omarchy", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button("OK") { problem = nil }
-        } message: { Text(problem ?? "") }
-        .confirmationDialog("Remove the downloaded installer data?", isPresented: $discarding, titleVisibility: .visible) {
-            Button("Remove Download", role: .destructive) {
-                do {
-                    try installer.discardDownload()
-                    received = 0
-                } catch { problem = error.localizedDescription }
-            }
-        }
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Omarchy has its own disk. It grows as you use it, up to 64 GiB.", systemImage: "internaldrive")
-            Label("Open Shared from the Henge menu or in Files under henge-ngx → Shared.", systemImage: "folder")
-            Label("Shut down Omarchy to switch machines. A paused Mac stays saved.", systemImage: "power")
-            Label("Super + Space opens the Omarchy menu. Super + Enter opens Terminal. To use left Option for Super, choose Henge → Swap Left Alt and Super.", systemImage: "keyboard")
-        }
-        .font(.subheadline)
-        .foregroundStyle(Desk.dim)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-    }
-
-    @ViewBuilder private var setup: some View {
-        let size = ByteText.string(installer.manifest.bytes)
-        Text(installer.hasDisk
-             ? "Restore the missing Omarchy startup files. Your existing disk will be kept."
-             : "Allow \(OmarchyInstaller.setupGiB) GiB of free space. You can install Omarchy before turning on JIT.")
-            .font(.footnote).foregroundStyle(Desk.dim)
-        if installer.manifest.url != nil {
-            Button { start(.download) } label: {
-                if received >= installer.manifest.bytes {
-                    Label("Finish Installing Omarchy", systemImage: "internaldrive")
-                } else if received > 0 {
-                    Label("Resume Download", systemImage: "arrow.down.circle")
-                } else {
-                    Label("Download & Install (\(size))", systemImage: "arrow.down.circle")
-                }
-            }
-            .buttonStyle(DeskButtonStyle())
-            if received > 0 {
-                HStack {
-                    Text("\(ByteText.string(received)) of \(size)").foregroundStyle(Desk.dim)
-                    Spacer()
-                    Button("Remove Download") { discarding = true }
-                }
-                .font(.footnote)
-            }
-        }
-        Button { picking = true } label: {
-            Label("Import Installer ZIP…", systemImage: "folder").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-    }
-}
-
-struct OmarchySessionView: View {
-    let source: OmarchyInstaller.Source?
-    let close: () -> Void
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var session: OmarchySession
-
-    init(installer: OmarchyInstaller, source: OmarchyInstaller.Source?, close: @escaping () -> Void) {
-        self.source = source
-        self.close = close
-        _session = State(initialValue: OmarchySession(installer: installer))
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            switch session.phase {
-            case .preparing, .installing, .starting:
-                OmarchyFirstStart(session: session)
-            case .failed(let reason):
-                ContentUnavailableView {
-                    Label(source == nil ? "Omarchy couldn’t start" : "Omarchy couldn’t be installed",
-                          systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(reason)
-                } actions: {
-                    Button("Back to Machines", action: close).buttonStyle(.borderedProminent)
-                }
-            case .running, .paused, .stopping:
-                OmarchyConsole(session: session, active: active(scenePhase))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(.white)
-        .background(Color.black.ignoresSafeArea())
-        .statusBarHidden(Device.isPad)
-        .persistentSystemOverlays(.hidden)
-        .task {
-            session.sceneChanged(active: active(scenePhase))
-            await session.run(source: source, close: close)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            session.sceneChanged(active: active(phase))
-        }
-    }
-
-    /// An unattended test goes on under a system alert, which leaves the app on screen but inactive.
-    private func active(_ phase: ScenePhase) -> Bool {
-        phase == .active || (phase == .inactive && Autopilot.unattended)
-    }
-}
-
-private struct OmarchyResourceSettings: View {
-    @AppStorage(OmarchyResources.memoryKey) private var memoryGB = OmarchyResources.defaultMemoryGB
-    @AppStorage(OmarchyResources.cpuKey) private var cpus = OmarchyResources.defaultCPUs
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 18) {
-                    memory
-                    Divider().frame(height: 26)
-                    processors
-                }
-                VStack(spacing: 12) {
-                    memory
-                    processors
-                }
-            }
-            .font(.subheadline)
-            .foregroundStyle(Desk.text)
-            if memoryGB > Device.suggestedRAMGB {
-                Text("Above \(Device.suggestedRAMGB) GB, this \(Device.name) may close henge-ngx when Omarchy gets busy.")
-                    .font(.footnote)
-                    .foregroundStyle(Desk.warn)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .onAppear {
-            let settings = OmarchyResources(memoryGB: memoryGB, cpus: cpus)
-            if settings.memoryGB != memoryGB { memoryGB = settings.memoryGB }
-            if settings.cpus != cpus { cpus = settings.cpus }
-        }
-    }
-
-    private var memory: some View {
-        OmarchyResourceStepper(title: "Memory", value: $memoryGB, range: OmarchyResources.memoryChoices,
-                            display: "\(memoryGB) GB", identifier: "omarchy.memory")
-    }
-
-    private var processors: some View {
-        OmarchyResourceStepper(title: "CPUs", value: $cpus, range: OmarchyResources.cpuChoices,
-                            display: "\(cpus)", identifier: "omarchy.cpus")
-    }
-}
-
-private struct OmarchyResourceStepper: View {
-    let title: LocalizedStringKey
-    @Binding var value: Int
-    let range: ClosedRange<Int>
-    let display: String
-    let identifier: String
-
-    var body: some View {
-        HStack {
-            Text(title).accessibilityHidden(true)
-            Spacer()
-            Text(display).fontWeight(.semibold).monospacedDigit().accessibilityHidden(true)
-            Stepper(title, value: $value, in: range)
-                .labelsHidden()
-                .accessibilityValue(display)
-                .accessibilityIdentifier(identifier)
-        }
-    }
-}
-
-private struct OmarchyDisplaySettings: View {
-    @Binding var retina: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Toggle(isOn: $retina) {
-                Label("Retina (HiDPI)", systemImage: "display")
-                    .font(.subheadline)
-            }
-            .tint(Desk.accentLight)
-            Text("Render Omarchy at your iPad’s native resolution. Sharper text uses more memory and power.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct OmarchyConsole: View {
+/// Linux's screen, with Rove's few controls floating over it.
+struct OmarchyConsole: View {
     let session: OmarchySession
     let active: Bool
+    /// The start screen or Settings is on top.
+    let covered: Bool
+    let desktopAppeared: () -> Void
+    let openSettings: () -> Void
     @State private var typing = false
     @State private var confirmingPower = false
     @State private var confirmingForce = false
-    @State private var explainingInput = false
     @State private var clipboard = false
-    @State private var displaySettings = false
-    @State private var hidden = false
+    @State private var hidden = true
     @State private var anchor: UnitPoint?
     @State private var manual = false
     @State private var showHint = false
@@ -281,20 +23,21 @@ private struct OmarchyConsole: View {
     @AppStorage(OmarchyResources.touchKey) private var touchScreen = true
     @AppStorage(OmarchyResources.retinaKey) private var retina = true
     @AppStorage(OmarchyClipboardSync.enabledKey) private var syncClipboard = true
+    @AppStorage(LinuxModel.developerKey) private var developer = false
 
     private var canHide: Bool { !session.resumeFailed && session.phase != .stopping }
     private var pointerEnabled: Bool {
         active && session.phase == .running && !session.resumeFailed &&
-            !confirmingPower && !confirmingForce && !explainingInput && !clipboard && !displaySettings
+            !confirmingPower && !confirmingForce && !clipboard && !covered
     }
 
     var body: some View {
         ZStack {
             if session.resumeFailed {
                 ContentUnavailableView {
-                    Label("Omarchy is paused", systemImage: "pause.circle")
+                    Label("Linux is paused", systemImage: "pause.circle")
                 } description: {
-                    Text("henge-ngx couldn’t resume the guest. Its memory is still available.")
+                    Text("It didn’t wake up. What was open is still there.")
                 } actions: {
                     Button("Try Again") { session.retryResume() }
                 }
@@ -303,35 +46,40 @@ private struct OmarchyConsole: View {
                            checkControls: checkControls,
                            pointerEnabled: pointerEnabled, capture: capturePointer && hidden && !typing,
                            touchScreen: touchScreen,
-                           reveal: { setHidden(false) })
+                           desktopAppeared: desktopAppeared, reveal: { setHidden(false) })
                     // Touch desktops open their panels from the screen's edges. iPadOS answers a second swipe.
                     .defersSystemGestures(on: touchScreen ? .all : [])
-                    .overlay { KeyboardCatcher(active: $typing, forLinux: true).frame(width: 0, height: 0) }
-                    .accessibilityAction(named: "Show henge-ngx controls") { setHidden(false) }
+                    .overlay { KeyboardCatcher(active: $typing).frame(width: 0, height: 0) }
+                    .accessibilityAction(named: "Show controls") { setHidden(false) }
                     .ignoresSafeArea(.container)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
-            if !hidden || !canHide {
+            if covered {
+                EmptyView()
+            } else if !hidden || !canHide {
                 OmarchyFloatingControls(anchor: $anchor) { buttons }
                     .transition(.opacity)
             } else if showHint {
-                Text("Tap with four fingers to show the controls")
-                    .font(.subheadline.weight(.medium))
+                Text("Tap with four fingers for the keyboard and power")
+                    .font(Theme.font(16, 550))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 18).padding(.vertical, 10)
-                    .deskGlass(in: Capsule())
+                    .glass(in: Capsule())
                     .padding(.horizontal).padding(.top, 52)
                     .allowsHitTesting(false)
                     .task {
-                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        do { try await Task.sleep(for: .seconds(5)) } catch { return }
                         withAnimation { showHint = false }
                     }
             }
         }
         .onChange(of: active) { _, value in
-            if !value { clipboard = false; displaySettings = false }
+            if !value { clipboard = false }
+        }
+        .onChange(of: covered) { _, covered in
+            if covered { typing = false } else if hidden { hint() }
         }
         // Off while the clipboard control is open: the guest takes one transfer at a time.
         .task(id: syncClipboard && active && session.phase == .running && !session.resumeFailed && !clipboard) {
@@ -341,38 +89,12 @@ private struct OmarchyConsole: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        .alert("Force stop Omarchy?", isPresented: $confirmingForce) {
-            Button("Force Stop", role: .destructive) { session.forceStop() }
+        .alert("Turn Linux off now?", isPresented: $confirmingForce) {
+            Button("Turn Off Now", role: .destructive) { session.forceStop() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Unsaved work will be lost and files being written may be damaged.")
+            Text("Unsaved work will be lost, and files being written may be damaged.")
         }
-        .alert("Using Omarchy", isPresented: $explainingInput) {
-            Button(touchScreen ? "Use Fingers as Trackpad" : "Use Fingers as Touch Screen") {
-                touchScreen.toggle()
-            }
-            if Device.isPad {
-                Button(capturePointer ? "Follow iPad Pointer" : "Capture in Full Screen") {
-                    capturePointer.toggle()
-                }
-            }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(inputHelp)
-        }
-    }
-
-    private var inputHelp: String {
-        var help = "Tap with four fingers to show these controls. Drag the handle to move them."
-        if Device.isPad {
-            help += capturePointer
-                ? "\n\nIn full screen, hiding the controls captures your mouse or trackpad. If the pointer gets stuck, choose Follow iPad Pointer."
-                : "\n\nOmarchy follows your iPad pointer, even with the controls hidden. Capture keeps the pointer inside Omarchy in full screen."
-        }
-        help += touchScreen
-            ? "\n\nTouch screen: touch Omarchy directly with up to three fingers. Apple Pencil works as a finger. For apps that expect a mouse, choose Use Fingers as Trackpad."
-            : "\n\nTrackpad: slide one finger to move the pointer. Tap to click, hold to drag, and use two fingers to scroll or tap for a right-click. To touch things directly, choose Use Fingers as Touch Screen."
-        return help + "\n\nClick Omarchy next to Henge or press Super + Space for the menu. Super + Enter opens Terminal. Choose Henge → Swap Left Alt and Super to use left Option for Super and left Command for Alt."
     }
 
     // Reuse the screen's existing checks. An explicit choice while Linux
@@ -382,7 +104,7 @@ private struct OmarchyConsole: View {
         switch henge_vm_arch_controls(hidden ? 1 : 0) {
         case 1: setHidden(false)
         case 2: setHidden(true)
-        case 3 where !manual && !typing && !clipboard && !displaySettings && !explainingInput && !confirmingPower && !confirmingForce:
+        case 3 where !manual && !typing && !clipboard && !confirmingPower && !confirmingForce:
             setHidden(true, automatic: true)
         default: break
         }
@@ -395,53 +117,46 @@ private struct OmarchyConsole: View {
         if value {
             typing = false
             clipboard = false
-            displaySettings = false
-            showHint = hintsShown < 3
-            if showHint { hintsShown += 1 }
+            hint()
         } else {
             showHint = false
         }
         withAnimation(.easeInOut(duration: 0.2)) { hidden = value }
     }
 
+    private func hint() {
+        showHint = hintsShown < 5
+        if showHint { hintsShown += 1 }
+    }
+
     @ViewBuilder private var buttons: some View {
         if session.phase == .stopping {
             ProgressView().controlSize(.small)
-            Text("Shutting down…").font(.caption).lineLimit(1)
+            Text("Shutting down…").font(Theme.font(15)).lineLimit(1)
         } else if !session.resumeFailed {
             control("Hide controls", icon: "eye.slash") { setHidden(true) }
             control("Keyboard", icon: "keyboard") { typing.toggle() }
-                .foregroundStyle(typing ? Desk.accentLight : .white)
-            control("Text clipboard", icon: "doc.on.clipboard") { clipboard = true }
-                .disabled(session.phase != .running)
-                .popover(isPresented: $clipboard) {
-                    OmarchyClipboard()
-                        .presentationCompactAdaptation(.popover)
-                }
-            if Device.isPad {
-                control("Display settings", icon: "display") { displaySettings = true }
-                    .popover(isPresented: $displaySettings) {
-                        OmarchyDisplaySettings(retina: $retina)
-                            .labelStyle(.titleAndIcon)
-                            .foregroundStyle(.primary)
-                            .frame(idealWidth: 280)
-                            .padding()
+                .foregroundStyle(typing ? Theme.accent : Theme.text)
+            if developer {
+                control("Copied text", icon: "doc.on.clipboard") { clipboard = true }
+                    .disabled(session.phase != .running)
+                    .popover(isPresented: $clipboard) {
+                        OmarchyClipboard()
                             .presentationCompactAdaptation(.popover)
                     }
             }
-            control("Controls", icon: "questionmark.circle") { explainingInput = true }
+            control("Settings", icon: "gearshape", action: openSettings)
             Divider().frame(height: 22).padding(.horizontal, 4)
         }
         control("Power", icon: "power") { confirmingPower = true }
-            .foregroundStyle(Desk.bad)
-            .confirmationDialog("Omarchy", isPresented: $confirmingPower, titleVisibility: .visible) {
+            .confirmationDialog("Linux", isPresented: $confirmingPower, titleVisibility: .visible) {
                 if !session.resumeFailed {
-                    Button("Shut Down Omarchy") { session.shutDown() }
+                    Button("Shut Down") { session.shutDown() }
                 }
-                Button("Force Stop…", role: .destructive) { confirmingForce = true }
+                Button("Turn Off Now…", role: .destructive) { confirmingForce = true }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Save your work before shutting down. henge-ngx returns to Machines when Omarchy finishes.")
+                Text("Save your work first.")
             }
     }
 
@@ -487,7 +202,7 @@ private struct OmarchyFloatingControls<Content: View>: View {
             .fixedSize()
             .padding(.horizontal, 8)
             .frame(height: 50)
-            .deskGlass(in: Capsule())
+            .glass(in: Capsule())
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .position(x: (proxy.size.width - dx) / 2 + min(dx, max(0, x + drag.width)),
                       y: 33 + min(dy, max(0, y + drag.height)))
@@ -495,7 +210,7 @@ private struct OmarchyFloatingControls<Content: View>: View {
     }
 }
 
-/// One transfer with Omarchy's clipboard: 1 done, 0 no answer, or the helper's error. Give text to send it, nil to fetch.
+/// One transfer with Linux's clipboard: 1 done, 0 no answer, or the helper's error. Give text to send it, nil to fetch.
 @MainActor private func exchangeClipboard(_ text: String?) async -> (result: Int32, text: String?) {
     let ticket = henge_vm_arch_clipboard_begin(text)
     guard ticket != 0 else { return (OmarchyClipboard.notReady, nil) }
@@ -540,13 +255,13 @@ private struct OmarchyClipboard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Text clipboard").font(.headline)
-            Toggle("Sync automatically", isOn: $sync)
+            Text("Copied text").font(.headline)
+            Toggle("Share automatically", isOn: $sync)
             HStack(spacing: 12) {
                 PasteButton(payloadType: String.self) { values in
                     if let text = values.first { begin(text) }
                 }
-                Button("Copy from Omarchy") { begin(nil) }
+                Button("Copy from Linux") { begin(nil) }
                     .buttonStyle(.bordered)
             }
             .disabled(transfer != nil)
@@ -554,7 +269,7 @@ private struct OmarchyClipboard: View {
             if transfer != nil {
                 ProgressView().frame(maxWidth: .infinity)
             } else {
-                Text(message ?? "Use Paste to put text on the Omarchy clipboard.").font(.footnote).foregroundStyle(.primary)
+                Text(message ?? "Paste sends text to Linux.").font(.footnote).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -578,67 +293,16 @@ private struct OmarchyClipboard: View {
             guard !Task.isCancelled else { return }
             switch reply.result {
             case 1 where text != nil:
-                message = "Ready in Omarchy. Press Ctrl‑V, or Ctrl‑Shift‑V in Terminal."
+                message = "Ready in Linux. Press Ctrl‑V, or Ctrl‑Shift‑V in Terminal."
             case 1 where reply.text != nil:
                 UIPasteboard.general.string = reply.text
-                message = "Copied from Omarchy. You can paste in another app."
-            case 0: message = "Omarchy didn’t respond. Check the Henge menu and try again."
-            case -2: message = "Copy some text in Omarchy first."
+                message = "Copied from Linux. You can paste in another app."
+            case 0: message = "Linux didn’t respond. Try again."
+            case -2: message = "Copy some text in Linux first."
             case -3: message = "Choose plain text up to 1 MiB."
-            case Self.notReady: message = "Wait for the Henge menu in Omarchy, then try again."
-            default: message = "Couldn’t transfer text. Try again with the Omarchy desktop open."
+            case Self.notReady: message = "Wait for the desktop, then try again."
+            default: message = "Couldn’t transfer text. Try again with the desktop open."
             }
-        }
-    }
-}
-
-private struct OmarchyFirstStart: View {
-    let session: OmarchySession
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "terminal").font(.system(size: 44, weight: .light)).foregroundStyle(Desk.accentLight)
-            if case .installing(let update) = session.phase {
-                progress(update)
-                Text("Keep henge-ngx open until installation finishes.")
-                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
-            } else {
-                Text("Starting Omarchy").font(.title2.bold())
-                ProgressView()
-            }
-            Button("Cancel") { session.cancel() }
-                .disabled(session.cancelling)
-        }
-        .padding(24)
-        .frame(maxWidth: 420)
-    }
-
-    @ViewBuilder private func progress(_ update: OmarchyInstaller.Progress) -> some View {
-        switch update {
-        case .preparing:
-            Text("Preparing to install Omarchy").font(.title2.bold())
-            ProgressView()
-        case let .downloading(received, total):
-            Text("Downloading Omarchy").font(.title2.bold())
-            ProgressView(value: Double(received), total: Double(total))
-            Text("\(ByteText.string(received)) of \(ByteText.string(total))").monospacedDigit()
-            Text("You can cancel now and resume the download later.").foregroundStyle(.secondary)
-        case let .importing(fraction):
-            step("Checking the installer from Files", fraction)
-        case let .verifying(fraction):
-            step("Checking the download", fraction)
-        case let .extracting(fraction):
-            step("Unpacking Omarchy", fraction)
-        case let .disk(fraction):
-            step("Preparing the Omarchy disk", fraction)
-        }
-    }
-
-    private func step(_ title: String, _ fraction: Double) -> some View {
-        VStack(spacing: 18) {
-            Text(title).font(.title2.bold())
-            ProgressView(value: fraction)
-            Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
         }
     }
 }
@@ -746,6 +410,7 @@ private struct OmarchyScreen: View {
     let pointerEnabled: Bool
     let capture: Bool
     let touchScreen: Bool
+    let desktopAppeared: () -> Void
     let reveal: () -> Void
     @State private var size: CGSize = .zero
     @State private var image: CGImage?
@@ -773,20 +438,30 @@ private struct OmarchyScreen: View {
                 if let image {
                     Image(decorative: image, scale: 1).resizable().interpolation(.medium).scaledToFit()
                 } else {
-                    ProgressView("Starting Omarchy…")
+                    ProgressView()
                 }
             }
         }
-        .accessibilityLabel("Omarchy desktop")
+        .accessibilityLabel("Linux desktop")
         .overlay { ArchTrackpad(metal: metal, retina: retina, touchScreen: touchScreen, reveal: reveal) }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .task(id: focus) {
-            // Return the system pointer for Henge's own controls. Ask again
+            // Return the system pointer for Rove's own controls. Ask again
             // once the window settles after multitasking or a foreground return.
             HardwareMouse.shared.focusArch(active: focus.enabled, capture: focus.capture)
             guard focus.enabled && focus.capture else { return }
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
             HardwareMouse.shared.focusArch(active: true, capture: true)
+        }
+        .task(id: metal) {
+            // The panel and wallpaper follow the first frame.
+            guard metal, (try? await Task.sleep(for: .seconds(1.2))) != nil else { return }
+            desktopAppeared()
+        }
+        .task {
+            // No desktop in all this time: show what Linux has to say instead.
+            guard (try? await Task.sleep(for: .seconds(120))) != nil else { return }
+            desktopAppeared()
         }
         .task(id: active) {
             guard active else { return }

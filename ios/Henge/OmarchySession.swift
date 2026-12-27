@@ -4,24 +4,20 @@ import UIKit
 extension OmarchyInstaller {
     static let bundled = available(in: Bundle.main.bundleURL, support: .applicationSupportDirectory)
 
-    /// Linux, when it is installed and there is no Mac to choose instead.
-    @MainActor static var onlyMachine: Self? {
-        guard let bundled, bundled.installed, Machines.shared.all.isEmpty else { return nil }
-        return bundled
-    }
-
-    var preview: URL { assets.appendingPathComponent("desktop.jpg") }
+    /// In Files under Rove, and in Linux as ~/Shared.
+    static let sharedFolder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Shared", isDirectory: true)
 
     func prepare(resources: OmarchyResources) throws -> UInt64 {
-        guard installed else { throw Failure("Install Omarchy first.") }
+        guard installed else { throw Failure("Install Linux first.") }
         try validateDisk()
-        try FileManager.default.createDirectory(at: Sharing.folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: Self.sharedFolder, withIntermediateDirectories: true)
         var ticket: UInt64 = 0
         var error = [CChar](repeating: 0, count: 512)
         let sound = UserDefaults.standard.object(forKey: OmarchyResources.soundKey) as? Bool ?? true
         let boot = bootFiles(in: assets.appendingPathComponent("display"))
         let result = henge_vm_prepare_arch(kernel.path, boot.tree.path, boot.initrd?.path, disk.path,
-                                           Sharing.folder.path, resources.ramMB, Int32(resources.cpus),
+                                           Self.sharedFolder.path, resources.ramMB, Int32(resources.cpus),
                                            sound ? 1 : 0, &ticket, &error, error.count)
         guard result == 0 else { throw Failure(String(cString: error)) }
         return ticket
@@ -64,7 +60,7 @@ final class OmarchySession {
             HardwareMouse.shared.releaseButtons()
             if phase == .running || phase == .stopping {
                 if backgroundTask == .invalid {
-                    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Pause Omarchy") { [weak self] in
+                    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Pause Linux") { [weak self] in
                         Task { @MainActor in self?.endBackgroundTask() }
                     }
                 }
@@ -131,7 +127,7 @@ final class OmarchySession {
                 return
             }
             guard JITBootstrap.ready, henge_vm_can_start() != 0 else {
-                throw OmarchyInstaller.Failure("Turn on JIT and finish any running session before starting Omarchy.")
+                throw OmarchyInstaller.Failure("Close Rove in the app switcher, open it again and start Linux.")
             }
             // A guest reboot keeps the configuration chosen at Start.
             let resources = OmarchyResources.load()
@@ -145,7 +141,7 @@ final class OmarchySession {
             if outcome == Int32(HENGE_VM_OUTCOME_SHUTDOWN.rawValue) || outcome == Int32(HENGE_VM_OUTCOME_HOST_STOP.rawValue) {
                 close()
             } else {
-                throw OmarchyInstaller.Failure("Omarchy stopped unexpectedly (\(String(cString: henge_vm_exit_reason()))).")
+                throw OmarchyInstaller.Failure("Linux stopped by itself (\(String(cString: henge_vm_exit_reason()))).")
             }
         } catch is CancellationError {
             close()
@@ -160,9 +156,9 @@ final class OmarchySession {
         shutdownRequested = false
         guard GuestMemory.prepare(directory: installer.directory, requestedMB: resources.ramMB) >= resources.ramMB else {
             let advice = resources.memoryGB > OmarchyResources.memoryChoices.lowerBound
-                ? "Choose less memory in Machines, free up storage or reopen henge-ngx."
-                : "Free up storage or reopen henge-ngx and try again."
-            throw OmarchyInstaller.Failure("henge-ngx couldn’t reserve \(resources.memoryGB) GB for Omarchy. \(advice)")
+                ? "Choose less memory in Settings, or free up storage."
+                : "Free up storage, then try again."
+            throw OmarchyInstaller.Failure("There isn’t room for Linux’s \(resources.memoryGB) GB of memory. \(advice)")
         }
         JITBootstrap.releaseLingeringDebugger()
         let ticket = try await Task.detached(priority: .userInitiated) { [installer] in
@@ -180,12 +176,12 @@ final class OmarchySession {
             throw OmarchyInstaller.Failure(String(cString: error))
         }
         phase = .running
-        HardwareMouse.shared.start(forLinux: true)
+        HardwareMouse.shared.start()
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
     /// Pause CPUs and drain storage while offscreen. RAM stays in this
-    /// process only. The Mac's instant-resume files are never consulted.
+    /// process only.
     private func monitor() async {
         let generation = henge_vm_generation()
         var nextSample = ContinuousClock.now.advanced(by: .seconds(30))
@@ -262,7 +258,7 @@ private struct OmarchyHostStatus {
         let used = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         let percent = wall == 0 ? 0 : (100 * Double(used &- cpu) / Double(now - wall)).rounded()
         let plugged = device.batteryState == .charging || device.batteryState == .full
-        // Henge's own window is always dark while Omarchy runs. The screen keeps the iPad's setting.
+        // The app's own window is always dark. The screen keeps the iPad's setting.
         let scene = UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first
         let dark: Int32 = switch scene?.screen.traitCollection.userInterfaceStyle {
         case .dark: 1

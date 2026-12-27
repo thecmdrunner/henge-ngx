@@ -166,7 +166,7 @@ import Foundation
             try await installer.install(from: .file(oldZIP)) { _ in }
             fatalError("accepted the old Arch ZIP")
         } catch let error as OmarchyInstaller.Failure {
-            precondition(error.message.contains("Omarchy"))
+            precondition(error.message.contains("Rove"))
         }
         precondition(!installer.hasDisk)
         try await installer.install(from: .file(zip)) { _ in }

@@ -329,7 +329,7 @@ final class JITCoordinator: ObservableObject {
     }
 
     /// After TrollStore is asked: it opens Henge again and attaches to it for a moment, which marks the process as debugged. Watch for
-    /// that, so the Games tab and the Library notice without waiting for another trip to the foreground, and say what to check if
+    /// that, so the app notices without waiting for another trip to the foreground, and say what to check if
     /// it never comes -- TrollStore only answers enable-jit once its URL Scheme setting is on.
     private func awaitTrollStore() {
         busy = true
@@ -608,7 +608,7 @@ enum LoopbackVPN {
 
     static let appStore = URL(string: "https://apps.apple.com/us/app/localdevvpn/id6755608044")!
     /// Connects LocalDevVPN, which then returns to Henge (`scheme`).
-    static let connect = URL(string: "localdevvpn://enable?scheme=henge")!
+    static let connect = URL(string: "localdevvpn://enable?scheme=rove")!
     private static var isLocalDevVPNInstalled: Bool { UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!) }
 
     static var actionTitle: String {

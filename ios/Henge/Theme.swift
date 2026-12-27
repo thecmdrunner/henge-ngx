@@ -1,83 +1,92 @@
 import SwiftUI
 import UIKit
 
-/// The Desk: a quiet page, cards on it with a hairline edge, and one blue for what you press.
-/// A Mac's screen is the only colourful thing here. Dark, or light (Settings › Appearance);
-/// a running Mac's session is always dark.
-enum Desk {
-    static let page = tone(light: (242, 243, 247), dark: (11, 12, 16))
-    static let card = tone(light: (255, 255, 255), dark: (22, 24, 31))
-    static let raised = tone(light: (228, 230, 236), dark: (35, 38, 47))
-    static let text = tone(light: (17, 19, 24), dark: (242, 243, 247))
-    static let dim = tone(light: (92, 97, 112), dark: (144, 149, 164))
-    static let faint = tone(light: (138, 143, 157), dark: (106, 111, 126))
-    static let accent = Color(red: 46 / 255, green: 107 / 255, blue: 1)
-    /// Blue for tints and text: lighter on the dark page, deeper on the light one.
-    static let accentLight = tone(light: (31, 91, 235), dark: (91, 141, 255))
-    static let good = tone(light: (20, 145, 90), dark: (57, 217, 138))
-    static let warn = tone(light: (184, 119, 0), dark: (255, 188, 46))
-    static let bad = tone(light: (210, 56, 43), dark: (255, 122, 112))
-    static let hairline = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.1) })
+/// Rove's look, from the brand's tokens (github.com/thecmdrunner/rove, brand/tokens.json). The app is always dark.
+enum Theme {
+    static let base = Color(hex: 0x0B1214)
+    static let surface = Color(hex: 0x141E21)
+    static let raised = Color(hex: 0x1E2B2F)
+    static let text = Color(hex: 0xF3F8F7)
+    static let muted = Color(hex: 0xA3B5B7)
+    /// What is selected, focused or switched on. The main button is solid `text` instead.
+    static let accent = Color(hex: 0x2FD0C0)
+    static let danger = Color(hex: 0xFF7F87)
 
-    private static func tone(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
-        func ui(_ c: (Int, Int, Int)) -> UIColor {
-            UIColor(red: CGFloat(c.0) / 255, green: CGFloat(c.1) / 255, blue: CGFloat(c.2) / 255, alpha: 1)
-        }
-        let l = ui(light), d = ui(dark)
-        return Color(UIColor { $0.userInterfaceStyle == .dark ? d : l })
+    /// Schibsted Grotesk, growing with the reader's text size.
+    static func font(_ size: CGFloat, _ weight: CGFloat = 400, relativeTo style: UIFont.TextStyle = .body) -> Font {
+        Font(UIFontMetrics(forTextStyle: style).scaledFont(for: variable("Schibsted Grotesk", size, weight)))
+    }
+
+    static func mono(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(variable("Geist Mono", size, weight)) }
+
+    private static func variable(_ family: String, _ size: CGFloat, _ weight: CGFloat) -> UIFont {
+        let wght = 0x77676874 // the font's weight axis
+        let axis = UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String)
+        return UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family, axis: [wght: weight]]), size: size)
+    }
+
+    /// The brand's curve: quick to answer, soft to land.
+    static func ease(_ seconds: Double) -> Animation { .timingCurve(0.2, 0.8, 0.2, 1, duration: seconds) }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
     }
 }
 
-/// Settings › Appearance.
-enum DeskAppearance: String, CaseIterable, Identifiable {
-    case system, light, dark
-    static let key = "appearance"
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
-        }
-    }
-    var style: UIUserInterfaceStyle {
-        switch self {
-        case .system: return .unspecified
-        case .light: return .light
-        case .dark: return .dark
-        }
+/// The one action a screen is for: a solid pill.
+struct PillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.font(20, 650, relativeTo: .title3))
+            .foregroundStyle(enabled ? Theme.base : Theme.muted)
+            .padding(.horizontal, 44)
+            .frame(minWidth: 240, minHeight: 64)
+            .background(enabled ? Theme.text : Theme.raised, in: Capsule())
+            .contentShape(Capsule())
+            .hoverEffect(.lift)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(Theme.ease(0.1), value: configuration.isPressed)
     }
 }
 
-/// Sets its own window's style directly, so System follows iOS's setting as it changes and a
-/// running Mac's session (in the same window) can stay dark over a light page.
-struct WindowStyle: UIViewRepresentable {
-    let style: UIUserInterfaceStyle
-
-    final class Probe: UIView {
-        var style = UIUserInterfaceStyle.unspecified { didSet { apply() } }
-        override func didMoveToWindow() { super.didMoveToWindow(); apply() }
-        private func apply() {
-            if let window, window.overrideUserInterfaceStyle != style { window.overrideUserInterfaceStyle = style }
-        }
+/// Anything else a screen offers: words, with room for a finger.
+struct QuietButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.font(17, 550))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 20)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+            .hoverEffect(.highlight)
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .animation(Theme.ease(0.1), value: configuration.isPressed)
     }
+}
 
-    func makeUIView(context: Context) -> Probe {
-        let probe = Probe()
-        probe.isUserInteractionEnabled = false
-        probe.style = style
-        return probe
+/// A card that is also a button.
+struct CardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(Theme.ease(0.1), value: configuration.isPressed)
     }
-
-    func updateUIView(_ probe: Probe, context: Context) { probe.style = style }
 }
 
 extension View {
-    /// Liquid Glass where iOS has it, for controls floating over a Mac's screen.
-    @ViewBuilder func deskGlass<S: Shape>(in shape: S) -> some View {
+    func card(raised: Bool = false) -> some View {
+        background(raised ? Theme.raised : Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    /// Liquid Glass where iOS has it, for controls floating over a picture.
+    @ViewBuilder func glass<S: Shape>(in shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            glassEffect(.regular, in: shape)
+            glassEffect(.regular.interactive(), in: shape)
         } else {
             background(.ultraThinMaterial, in: shape)
         }
@@ -85,107 +94,24 @@ extension View {
         background(.ultraThinMaterial, in: shape)
         #endif
     }
-
-    /// Keeps a page's content a readable width on a big screen.
-    func deskColumn() -> some View {
-        frame(maxWidth: 680).frame(maxWidth: .infinity)
-    }
-
-    /// A card on the page.
-    func deskCard(radius: CGFloat = 22) -> some View {
-        background(Desk.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
-    }
 }
 
-/// The one action a screen is for.
-struct DeskButtonStyle: ButtonStyle {
-    var enabled = true
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 19, weight: .bold))
-            .foregroundStyle(enabled ? Color.white : Desk.dim)
-            .frame(maxWidth: .infinity)
-            .frame(height: 58)
-            .background(enabled ? Desk.accent : Desk.raised, in: Capsule())
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-/// Labelled the way the page's other headings are.
-struct DeskHeading: View {
-    let title: String
-    init(_ title: String) { self.title = title }
-    var body: some View {
-        Text(title)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(Desk.dim)
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// A row of a card.
-struct DeskBar: View {
-    let fraction: Double
-    var height: CGFloat = 8
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Desk.raised)
-                Capsule().fill(Desk.accent).frame(width: max(height, geo.size.width * min(max(fraction, 0), 1)))
-            }
-        }
-        .frame(height: height)
-    }
-}
-
-/// The picture of a Mac as it was last seen, kept beside its disk.
-enum MacPreview {
-    private static let writer = DispatchQueue(label: "henge.preview", qos: .utility)
-
-    static func file(for mac: VirtualMac) -> URL { mac.directory.appendingPathComponent("preview.jpg") }
-
-    static func capture(width: Int, height: Int) -> CGImage? {
-        // Even a malformed imported aspect ratio gets at most 4 MiB.
-        guard width > 0, height > 0, height <= (1 << 20) / width else { return nil }
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard henge_vm_snapshot(&pixels, Int32(width), Int32(height)) == 0 else { return nil }
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info, provider: provider, decode: nil,
-                       shouldInterpolate: true, intent: .defaultIntent)
-    }
-
-    /// A queued preview must never show a subsequently opened Mac. Serialize
-    /// writes so an old periodic capture cannot replace the last picture.
-    static func save(for mac: VirtualMac) {
-        let url = file(for: mac), height = Int(640 / mac.aspect)
-        let session = henge_vm_generation()
-        writer.async {
-            guard session == henge_vm_generation(), henge_vm_sleeping() == 0,
-                  let image = capture(width: 640, height: height), session == henge_vm_generation() else { return }
-            write(image, to: url)
+/// Keeps the app's window dark, sheets and alerts included. Linux follows the iPad's own setting, not this one.
+struct DarkWindow: UIViewRepresentable {
+    final class Probe: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.overrideUserInterfaceStyle = .dark
         }
     }
 
-    /// Capture while the machine is still running. Encoding and file IO can
-    /// finish independently of the VM's shutdown.
-    static func saveNow(for mac: VirtualMac) {
-        let url = file(for: mac)
-        guard let image = capture(width: 640, height: Int(640 / mac.aspect)) else { return }
-        writer.async { write(image, to: url) }
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        return probe
     }
 
-    private static func write(_ image: CGImage, to url: URL) {
-        guard let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.8) else { return }
-        try? data.write(to: url, options: .atomic)
-    }
+    func updateUIView(_ probe: Probe, context: Context) {}
 }
 
 enum ByteText {
@@ -193,55 +119,8 @@ enum ByteText {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowedUnits = [.useGB, .useMB]
-        formatter.includesUnit = true
         return formatter.string(fromByteCount: bytes)
     }
 
-    static func string(_ bytes: UInt64) -> String {
-        string(Int64(clamping: bytes))
-    }
-}
-
-/// The names the JIT setup screens (from Husk) use, in Henge's colours.
-enum Theme {
-    static let accent = Desk.accent
-    static let accentSoft = Desk.accent.opacity(0.18)
-    static let backdrop = Desk.page
-    static let text = Desk.text
-    static let textDim = Desk.dim
-}
-
-extension View {
-    /// high: a card raised above the others (a result, an outcome).
-    func hengeCard(high: Bool = false) -> some View {
-        background(high ? Desk.raised : Desk.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
-    }
-}
-
-/// The one action a screen is for (the JIT setup screens use it).
-struct PrimaryButtonStyle: ButtonStyle {
-    var enabled = true
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(enabled ? Color.white : Desk.dim)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
-            .background(enabled ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-/// A card that is also a button: it moves a little under the finger.
-struct CardButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .opacity(configuration.isPressed ? 0.9 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
-    }
+    static func string(_ bytes: UInt64) -> String { string(Int64(clamping: bytes)) }
 }

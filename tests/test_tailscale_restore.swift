@@ -64,12 +64,12 @@ struct TailscaleRestoreTests {
             let url = restore.takeShortcut(active: true, tunnels: local)!
             precondition(url.scheme == "shortcuts" && url.host == "x-callback-url" && url.path == "/run-shortcut")
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
-            precondition(items.count == 4 && items.contains(URLQueryItem(name: "name", value: "Henge Tailscale")))
+            precondition(items.count == 4 && items.contains(URLQueryItem(name: "name", value: "Rove Tailscale")))
             precondition(restore.takeShortcut(active: true, tunnels: local) == nil)
-            precondition(!restore.shortcutFailed(onReturn: URL(string: "henge://")!))
+            precondition(!restore.shortcutFailed(onReturn: URL(string: "rove://")!))
             precondition(restore == .runningShortcut)
             let callback = items.first { $0.name == "x-" + result }!.value!
-            precondition(callback == "henge://tailscale/" + result)
+            precondition(callback == "rove://tailscale/" + result)
             let returned = URL(string: callback + "?result=ignored")!
             precondition(restore.shortcutFailed(onReturn: returned) == (result == "error"))
             precondition(restore == .idle)
