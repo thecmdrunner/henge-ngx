@@ -4,6 +4,7 @@
 #include <glib-unix.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/wait.h>
 #include "helper-wire.h"
 
 static volatile uint32_t *link_registers;
@@ -125,14 +126,14 @@ fail:
 
 /* wl-paste prints a line for each new selection. The host asks for the
    text only after one, instead of once a second. */
-static gboolean copied(gint fd, GIOCondition condition, gpointer unused) {
+static gboolean copied(gint fd, GIOCondition condition, gpointer child) {
     (void)condition;
-    (void)unused;
     char lines[64];
     gboolean more = read(fd, lines, sizeof lines) > 0;
     link_registers[HH_COPIED] = more;
     if (more) return G_SOURCE_CONTINUE;
     close(fd);
+    waitpid(GPOINTER_TO_INT(child), NULL, 0);
     return G_SOURCE_REMOVE;
 }
 
@@ -143,10 +144,11 @@ static void stop_with_parent(gpointer unused) {
 
 static void watch_copies(void) {
     int out;
+    GPid child;
     char *command[] = {"/usr/bin/wl-paste", "--type", "text", "--watch", "/usr/bin/echo", NULL};
-    if (!g_spawn_async_with_pipes(NULL, command, NULL, G_SPAWN_STDERR_TO_DEV_NULL, stop_with_parent, NULL,
-                                  NULL, NULL, &out, NULL, NULL)) return;
-    g_unix_fd_add(out, G_IO_IN | G_IO_HUP, copied, NULL);
+    if (!g_spawn_async_with_pipes(NULL, command, NULL, G_SPAWN_STDERR_TO_DEV_NULL | G_SPAWN_DO_NOT_REAP_CHILD,
+                                  stop_with_parent, NULL, &child, NULL, &out, NULL, NULL)) return;
+    g_unix_fd_add(out, G_IO_IN | G_IO_HUP, copied, GINT_TO_POINTER(child));
     link_registers[HH_COPIED] = 1;
 }
 
