@@ -21,6 +21,7 @@ import Foundation
     private var seen: Int?
     private var shared: String?
     private var unsent: String?
+    private var guest: UInt64?
 
     init(board: Board, exchange: @escaping @MainActor (String?) async -> Reply) {
         self.board = board
@@ -31,7 +32,14 @@ import Foundation
         !text.isEmpty && text.utf8.count <= maxBytes && !text.utf8.contains(0)
     }
 
-    func step() async {
+    /// Pass a number that changes when Linux restarts.
+    func step(guest: UInt64) async {
+        if guest != self.guest {
+            // A fresh Linux has an empty clipboard, so give it the shared text again.
+            if unsent == nil { unsent = shared }
+            shared = nil
+            self.guest = guest
+        }
         let change = board.changeCount()
         if change != seen {
             seen = change

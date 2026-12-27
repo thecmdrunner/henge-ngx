@@ -315,7 +315,7 @@ private struct OmarchyConsole: View {
                 OmarchyFloatingControls(anchor: $anchor) { buttons }
                     .transition(.opacity)
             } else if showHint {
-                Text("Open Henge in Omarchy or tap with four fingers to show controls")
+                Text("Tap with four fingers to show the controls")
                     .font(.subheadline.weight(.medium))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 18).padding(.vertical, 10)
@@ -335,7 +335,7 @@ private struct OmarchyConsole: View {
         .task(id: syncClipboard && active && session.phase == .running && !session.resumeFailed && !clipboard) {
             guard syncClipboard, active, session.phase == .running, !session.resumeFailed, !clipboard else { return }
             while !Task.isCancelled {
-                await OmarchyClipboardSync.device.step()
+                await OmarchyClipboardSync.device.step(guest: UInt64(henge_vm_generation()))
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -361,7 +361,7 @@ private struct OmarchyConsole: View {
     }
 
     private var inputHelp: String {
-        var help = "Use the Henge menu in Omarchy to show or hide these controls. A four-finger tap brings them back. Drag the handle to move them."
+        var help = "Tap with four fingers to show these controls. Drag the handle to move them."
         if Device.isPad {
             help += capturePointer
                 ? "\n\nIn full screen, hiding the controls captures your mouse or trackpad. If the pointer gets stuck, choose Follow iPad Pointer."
