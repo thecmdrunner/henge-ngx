@@ -16,7 +16,7 @@ import UIKit
 ///                      starting, stopping, failed, or real for what is true
 ///   settings, approve, close   open Settings or the approval, or close them
 ///   shutdown, stop     ask Linux to shut down, or turn it off
-///   unattended         Linux goes on under system alerts, which otherwise pause it until somebody answers
+///   unattended         no shared clipboard, whose question would stop the app, and Linux goes on under other system alerts
 ///   wait SECONDS
 ///   type TEXT          typed into Linux (the log shows only how long it is)
 ///   key CODE           a Linux key code (28 is Return, 1 is Escape)

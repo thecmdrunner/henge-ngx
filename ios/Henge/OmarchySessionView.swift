@@ -82,8 +82,9 @@ struct OmarchyConsole: View {
             if covered { typing = false } else if hidden { hint() }
         }
         // Off while the clipboard control is open: the guest takes one transfer at a time.
-        .task(id: syncClipboard && active && session.phase == .running && !session.resumeFailed && !clipboard) {
-            guard syncClipboard, active, session.phase == .running, !session.resumeFailed, !clipboard else { return }
+        // Not before the desktop shows, either: iPadOS may ask to allow the paste, and that stops the app until answered.
+        .task(id: syncClipboard && !Autopilot.unattended && active && session.phase == .running && !session.resumeFailed && !clipboard && !covered) {
+            guard syncClipboard, !Autopilot.unattended, active, session.phase == .running, !session.resumeFailed, !clipboard, !covered else { return }
             while !Task.isCancelled {
                 await OmarchyClipboardSync.device.step(guest: UInt64(henge_vm_generation()))
                 try? await Task.sleep(for: .seconds(1))

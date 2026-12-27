@@ -40,7 +40,7 @@ struct SettingsView: View {
                     Toggle("Share copied text", isOn: $clipboard)
                     NavigationLink("Mouse and trackpad") { pointer }
                 } header: { Text("Using it") } footer: {
-                    Text("Tap with four fingers for the keyboard and the power button. Files in the Files app under Rove › Shared are in Linux too.")
+                    Text("Tap with four fingers for the keyboard and the power button. Files in the Files app under Rove › Shared are in Linux too. If the \(Device.name) keeps asking about pasting, set Paste from Other Apps to Allow in Settings › Apps › Rove.")
                         .foregroundStyle(Theme.muted)
                 }
                 .listRowBackground(Theme.raised)
