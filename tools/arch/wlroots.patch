@@ -28,20 +28,24 @@
 +	if (output_pending_enabled(wlr_output, state) && !hm_wait(output)) {
  		struct wlr_output_event_present present_event = {
  			.commit_seq = wlr_output->commit_seq + 1,
-@@ -82,5 +84,5 @@
+@@ -82,8 +84,9 @@
  static bool output_set_cursor(struct wlr_output *wlr_output,
  		struct wlr_buffer *buffer, int hotspot_x, int hotspot_y) {
 -	return true;
-+	return false; /* Henge includes the cursor in the render pass. */
++	return hm_set_cursor(headless_output_from_output(wlr_output), buffer, hotspot_x, hotspot_y);
  }
  
-@@ -92,4 +94,5 @@
+ static bool output_move_cursor(struct wlr_output *wlr_output, int x, int y) {
++	hm_move_cursor(headless_output_from_output(wlr_output), x, y);
+ 	return true;
+ }
+@@ -92,4 +95,5 @@
  	struct wlr_headless_output *output = headless_output_from_output(wlr_output);
  
 +	hm_detach(output);
  	wlr_output_finish(wlr_output);
  
-@@ -113,5 +116,6 @@
+@@ -113,5 +117,6 @@
  static int signal_frame(void *data) {
  	struct wlr_headless_output *output = data;
 -	wlr_output_send_frame(&output->wlr_output);
@@ -49,7 +53,7 @@
 +	else wlr_output_send_frame(&output->wlr_output);
  	return 0;
  }
-@@ -132,5 +136,6 @@
+@@ -132,5 +137,6 @@
  	struct wlr_output_state state;
  	wlr_output_state_init(&state);
 -	wlr_output_state_set_custom_mode(&state, width, height, 0);
@@ -57,6 +61,32 @@
 +	wlr_output_state_set_custom_mode(&state, width, height, HM_RATE);
  
  	wlr_output_init(wlr_output, &backend->backend, &output_impl, backend->event_loop, &state);
+@@ -138,4 +144,5 @@
+ 
+ 	output_update_refresh(output, 0);
++	hm_use_cursor(output);
+ 
+ 	size_t output_num = ++last_output_num;
+--- a/backend/libinput/pointer.c
++++ b/backend/libinput/pointer.c
+@@ -1,3 +1,5 @@
+ #include <assert.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <libinput.h>
+ #include <wlr/interfaces/wlr_pointer.h>
+@@ -178,4 +180,11 @@
+ 			wlr_event.delta_discrete =
+ 				libinput_event_pointer_get_scroll_value_v120(pevent, axes[i]);
++		}
++		/* Henge sends the distances of a trackpad: 120 units a pixel, and
++		 * a number out of range when the scrolling has come to rest. */
++		if (strcmp(libinput_device_get_name(libinput_event_get_device(event)), "HengeVM Mouse") == 0) {
++			wlr_event.source = WL_POINTER_AXIS_SOURCE_FINGER;
++			wlr_event.delta = abs(wlr_event.delta_discrete) >= 1 << 30 ? 0 : wlr_event.delta_discrete / 120.0;
++			wlr_event.delta_discrete = 0;
+ 		}
+ 		wl_signal_emit_mutable(&pointer->events.axis, &wlr_event);
 --- a/include/backend/headless.h
 +++ b/include/backend/headless.h
 @@ -22,4 +22,10 @@
@@ -72,20 +102,21 @@
  };
 --- a/include/render/pixman.h
 +++ b/include/render/pixman.h
-@@ -13,4 +13,12 @@
+@@ -13,4 +13,13 @@
  };
  
 +struct wlr_pixman_texture;
 +void henge_texture_attach(struct wlr_pixman_texture *texture, pixman_image_t *image);
 +uint32_t henge_frame_time(void);
 +void henge_send_again(void);
++bool henge_cursor(struct wlr_buffer *buffer, int hotspot_x, int hotspot_y);
 +void henge_texture_destroy(struct wlr_pixman_texture *texture);
 +void henge_texture_update(struct wlr_pixman_texture *texture, const pixman_region32_t *damage);
 +void henge_begin_output(struct wlr_render_pass *pass, bool capture, uint32_t width, uint32_t height);
 +
  struct wlr_pixman_buffer;
  
-@@ -35,4 +43,7 @@
+@@ -35,4 +44,7 @@
  
  struct wlr_pixman_texture {
 +	uint32_t henge_image; // its number on the host plus one
@@ -235,6 +266,22 @@
 +	wlr_buffer_end_data_ptr_access(buffer);
  	texture->buffer = wlr_buffer_lock(buffer);
  
+--- a/types/output/cursor.c
++++ b/types/output/cursor.c
+@@ -25,6 +25,5 @@
+ 	}
+ 
+-	wlr_output_update_needs_frame(output);
+-
++	/* Henge shows the cursor without a frame. */
+ 	wlr_buffer_unlock(output->cursor_front_buffer);
+ 	output->cursor_front_buffer = NULL;
+@@ -42,5 +41,4 @@
+ 		return false;
+ 	}
+-	wlr_output_update_needs_frame(output);
+ 	return true;
+ }
 --- a/types/scene/wlr_scene.c
 +++ b/types/scene/wlr_scene.c
 @@ -17,4 +17,6 @@
@@ -252,4 +299,21 @@
 +			resolution_width, resolution_height);
 +	}
  	render_data.render_pass = render_pass;
+ 
+--- a/types/seat/wlr_seat_pointer.c
++++ b/types/seat/wlr_seat_pointer.c
+@@ -7,4 +7,5 @@
+ #include <wlr/util/log.h>
+ #include "types/wlr_seat.h"
++#include "henge-scroll.h"
+ 
+ static void default_pointer_enter(struct wlr_seat_pointer_grab *grab,
+@@ -326,4 +327,8 @@
+ 	if (client == NULL) {
+ 		return;
++	}
++
++	if (source == WL_POINTER_AXIS_SOURCE_FINGER) {
++		value = hm_finger_scroll(wlr_seat, client->client, value);
+ 	}
  

@@ -836,6 +836,16 @@ void henge_vm_pointer_at(double x, double y) {
     hv_vm_pointer_at(x, y);
     pthread_rwlock_unlock(&api_lock);
 }
+void henge_vm_scroll_by(double dx, double dy) {
+    if (!lock_input()) return;
+    hv_vm_scroll_by(dx, dy);
+    pthread_rwlock_unlock(&api_lock);
+}
+void henge_vm_scroll_stop(void) {
+    if (!lock_input()) return;
+    hv_vm_scroll_stop();
+    pthread_rwlock_unlock(&api_lock);
+}
 void henge_vm_touchscreen(const henge_touch *touches, int count) {
     HvVmTouch out[HV_TOUCH_SLOTS];
     int n = count < HV_TOUCH_SLOTS ? count : HV_TOUCH_SLOTS, landed = 0;

@@ -31,6 +31,12 @@ enum { HV_VINPUT_KEYBOARD, HV_VINPUT_MOUSE, HV_VINPUT_LINUX_MOUSE, HV_VINPUT_LIN
 #define HV_REL_Y 1
 #define HV_REL_HWHEEL 6
 #define HV_REL_WHEEL 8
+#define HV_REL_WHEEL_HI_RES 0x0b
+#define HV_REL_HWHEEL_HI_RES 0x0c
+/* Linux scrolls by distance, as the iPad does. One logical pixel is 120 units, the number that is a whole wheel
+   notch elsewhere, so libinput never holds a small movement back. Linux's display code turns it into pixels. */
+#define HV_SCROLL_PIXEL 120
+#define HV_SCROLL_STOP (1 << 30) /* in place of a distance, once an axis has come to rest */
 #define HV_BTN_LEFT 0x110
 #define HV_BTN_RIGHT 0x111
 #define HV_BTN_MIDDLE 0x112

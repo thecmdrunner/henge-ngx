@@ -47,6 +47,7 @@
 #define HM_FEATURES 64u
 #define HM_HAS_IMAGES 1u
 #define HM_HAS_REFRESH 2u
+#define HM_HAS_CURSOR 4u
 #define HM_SURFACE_DONE 68u
 /* Frames follow the screen. Write the microseconds a frame took, at least 1,
    to ask for an interrupt at the next refresh, and 0 to acknowledge it.
@@ -55,6 +56,13 @@
 #define HM_REFRESH_PERIOD 76u /* nanoseconds */
 #define HM_REFRESH_AGE 88u /* nanoseconds since the refresh */
 #define HM_LOST 92u /* Reads 1 once when the GPU dropped work. Draw and send everything again. */
+/* The pointer has its own layer on the screen, so moving it redraws nothing.
+   All in output pixels. HM_CURSOR takes its width and height, packed like a
+   mode, with the pixels where a packet has them, or 0 to hide it. */
+#define HM_CURSOR_AT 96u /* the hotspot's position */
+#define HM_CURSOR_HOTSPOT 100u /* within the next HM_CURSOR image */
+#define HM_CURSOR 104u
+#define HM_CURSOR_AXIS 512u
 #define HM_SURFACE_HOLD 84u
 #define HM_SURFACE_ROW 80u /* First row of the next HM_SURFACE_READ. */
 /* Viewports are in logical pixels. Both registers acknowledge the value

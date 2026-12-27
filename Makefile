@@ -94,7 +94,7 @@ $(B)/vt_direct.o: devices/vt_direct.m devices/*.h | $(B)
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
 $(B)/arch_link.o: tools/arch/helper-wire.h
 $(B)/test_wayland_metal: tests/test_wayland_metal.m $(B)/wayland_metal.o
-	$(CC) $(CFLAGS) -fobjc-arc $^ -framework Foundation -framework QuartzCore -framework Metal -o $@
+	$(CC) $(CFLAGS) -fobjc-arc $^ -framework Foundation -framework QuartzCore -framework CoreGraphics -framework Metal -o $@
 $(B)/test_arch_video: tests/test_arch_video.c $(B)/arch_video.o
 	$(CC) $(CFLAGS) $^ -framework Foundation -framework Metal -framework IOSurface $(VIDEO_LIBS) -o $@
 $(B)/wayland_metal.o: devices/wayland_metal.m devices/wayland_metal.h tools/arch/metal-wire.h | $(B)

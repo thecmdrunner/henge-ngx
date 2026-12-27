@@ -3,7 +3,7 @@
    pixels between frames. No timer or framebuffer polling while idle. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #import <QuartzCore/CADisplayLink.h>
@@ -116,6 +116,11 @@ struct trace {
     _Atomic bool lost;
     unsigned errors;
     id pacer; /* HengePacer */
+    dispatch_queue_t pointer;
+    CALayer *cursor; /* on the pointer queue, inside the screen's layer */
+    CGPoint cursorAt, cursorHotspot; /* in output pixels, under irqLock */
+    BOOL cursorMoving; /* under irqLock */
+    CGPoint nextHotspot;
     BOOL listening;
     BOOL initialized;
     uint64_t frames, rectangles, bytes, imports, importedBytes;
@@ -125,6 +130,12 @@ struct trace {
 @end
 @interface HengeWaylandDisplay (Refresh)
 - (void)askForRefresh;
+@end
+@interface HengeWaylandDisplay (Pointer)
+- (void)change:(void (^)(void))block;
+- (void)moveCursor;
+- (void)placeCursor;
+- (void)showCursor:(CGImageRef)image hotspot:(CGPoint)hotspot;
 @end
 
 @implementation HengeWaylandDisplay
@@ -171,6 +182,12 @@ struct trace {
     period = NSEC_PER_SEC / 60;
     slots = dispatch_semaphore_create(IN_FLIGHT);
     work = dispatch_queue_create("co.hartl.henge.wayland", DISPATCH_QUEUE_SERIAL);
+    pointer = dispatch_queue_create("co.hartl.henge.pointer",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    cursor = [CALayer layer];
+    cursor.anchorPoint = CGPointZero;
+    cursor.zPosition = 1;
+    cursor.hidden = YES;
     return self;
 }
 
@@ -630,6 +647,69 @@ static bool refresh(HengeWaylandDisplay *d, double period, double when) {
 }
 @end
 
+/* The pointer moves on its own, between and without Linux's frames, as the iPad's does. */
+@implementation HengeWaylandDisplay (Pointer)
+/* On the pointer queue. Only the last of several positions matters. */
+- (void)moveCursor {
+    os_unfair_lock_lock(&irqLock);
+    CGPoint at = CGPointMake(cursorAt.x - cursorHotspot.x, cursorAt.y - cursorHotspot.y);
+    cursorMoving = NO;
+    os_unfair_lock_unlock(&irqLock);
+    CALayer *screen = cursor.superlayer;
+    uint32_t width = mode >> 16;
+    CGFloat scale = screen && width ? screen.bounds.size.width / width : 1;
+    cursor.affineTransform = CGAffineTransformMakeScale(scale, scale);
+    cursor.position = CGPointMake(at.x * scale, at.y * scale);
+}
+
+- (void)change:(void (^)(void))block {
+    dispatch_async(pointer, ^{
+        @autoreleasepool {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            block();
+            [CATransaction commit];
+        }
+    });
+}
+
+- (void)placeCursor {
+    os_unfair_lock_lock(&irqLock);
+    BOOL first = !cursorMoving;
+    cursorMoving = YES;
+    os_unfair_lock_unlock(&irqLock);
+    if (first) [self change:^{ [self moveCursor]; }];
+}
+
+- (void)showCursor:(CGImageRef)image hotspot:(CGPoint)hotspot {
+    id contents = (__bridge id)image;
+    CGSize size = image ? CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image)) : CGSizeZero;
+    [self change:^{
+        self->cursor.hidden = !contents;
+        if (!contents) return;
+        os_unfair_lock_lock(&self->irqLock);
+        self->cursorHotspot = hotspot;
+        os_unfair_lock_unlock(&self->irqLock);
+        self->cursor.contents = contents;
+        self->cursor.bounds = CGRectMake(0, 0, size.width, size.height);
+        [self moveCursor];
+    }];
+}
+@end
+
+static CGImageRef cursor_image(const uint8_t *pixels, uint32_t width, uint32_t height) {
+    CFDataRef copy = CFDataCreate(NULL, pixels, 4 * width * height);
+    CGDataProviderRef provider = copy ? CGDataProviderCreateWithCFData(copy) : NULL;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = provider ? CGImageCreate(width, height, 8, 32, 4 * width, space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, provider, NULL, true,
+        kCGRenderingIntentDefault) : NULL;
+    CGColorSpaceRelease(space);
+    if (provider) CGDataProviderRelease(provider);
+    if (copy) CFRelease(copy);
+    return image;
+}
+
 void hv_wayland_set_resize_irq(HvWayland *display, void (*irq)(void *, int), void *context) {
     HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
     if (!d) return;
@@ -664,7 +744,7 @@ uint64_t hv_wayland_read(void *opaque, uint64_t off, unsigned size) {
     if (off == HM_SCALED_VIEWPORT) return d->viewport;
     if (off == HM_CAPTURE_ROW) return d->capturedRows;
     if (off == HM_OUTPUT) return d->mode;
-    if (off == HM_FEATURES) return HM_HAS_IMAGES | HM_HAS_REFRESH;
+    if (off == HM_FEATURES) return HM_HAS_IMAGES | HM_HAS_REFRESH | HM_HAS_CURSOR;
     if (off == HM_REFRESH) return d->refreshed;
     if (off == HM_REFRESH_PERIOD) return d->period;
     if (off == HM_REFRESH_AGE) return (uint32_t)(MIN(1, MAX(0, CACurrentMediaTime() - d->refreshedAt)) * 1e9);
@@ -725,6 +805,7 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
         d->listening = NO;
         d->capturedRows = 0;
         update_irq(d, 0, 0, 0);
+        [d showCursor:NULL hotspot:CGPointZero];
         memset(d->cached, 0, sizeof d->cached);
         @synchronized (d) {
             for (unsigned i = 0; i < MAX_SURFACES; i++) {
@@ -756,6 +837,25 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
         d->cost = MAX(work, 0.9 * d->cost + 0.1 * work);
         if (d->cost > 0.006) d->slowUntil = CACurrentMediaTime() + 1;
         [d askForRefresh];
+        return;
+    }
+    if (off == HM_CURSOR_AT) {
+        os_unfair_lock_lock(&d->irqLock);
+        d->cursorAt = CGPointMake((int16_t)(value >> 16), (int16_t)value);
+        os_unfair_lock_unlock(&d->irqLock);
+        [d placeCursor];
+        return;
+    }
+    if (off == HM_CURSOR_HOTSPOT) {
+        d->nextHotspot = CGPointMake((int16_t)(value >> 16), (int16_t)value);
+        return;
+    }
+    if (off == HM_CURSOR) {
+        uint32_t w = (uint32_t)value >> 16, h = value & 0xffff;
+        if (value && (!w || !h || w > HM_CURSOR_AXIS || h > HM_CURSOR_AXIS)) return;
+        CGImageRef image = value ? cursor_image(d->upload + sizeof(struct hm_packet), w, h) : NULL;
+        [d showCursor:image hotspot:d->nextHotspot];
+        CGImageRelease(image);
         return;
     }
     if (off == HM_SURFACE_ROW) {
@@ -912,6 +1012,12 @@ void hv_wayland_set_layer(HvWayland *display, void *layer) {
     CAMetalLayer *target = (__bridge CAMetalLayer *)layer;
     if (target == d.layer) return;
     d.layer = target;
+    [d change:^{
+        [d->cursor removeFromSuperlayer];
+        if (!target) return;
+        [target addSublayer:d->cursor];
+        [d moveCursor];
+    }];
     if (target) dispatch_async(d->work, ^{
         @autoreleasepool {
             if (!d->active || !d->initialized || d.layer != target) return;

@@ -139,3 +139,17 @@ static void hm_attach(struct wlr_headless_output *output, struct wlr_output_stat
     *height = hm_view_height(mode) * hm_scale(mode);
     wlr_output_state_set_scale(state, hm_scale(mode));
 }
+
+/* Sessions made for software cursors turn hardware ones off. */
+static void hm_use_cursor(struct wlr_headless_output *output) {
+    if (output->viewport && output->viewport[HM_FEATURES / 4] & HM_HAS_CURSOR) output->wlr_output.software_cursor_locks = 0;
+}
+
+static bool hm_set_cursor(struct wlr_headless_output *output, struct wlr_buffer *buffer, int hotspot_x, int hotspot_y) {
+    if (!output->viewport || !(output->viewport[HM_FEATURES / 4] & HM_HAS_CURSOR)) return false;
+    return henge_cursor(buffer, hotspot_x, hotspot_y);
+}
+
+static void hm_move_cursor(struct wlr_headless_output *output, int x, int y) {
+    if (output->viewport) output->viewport[HM_CURSOR_AT / 4] = hm_mode((uint16_t)x, (uint16_t)y);
+}

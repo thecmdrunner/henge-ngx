@@ -22,6 +22,7 @@ cd devel/tmp/wlroots-0.20.2
 patch -p1 < "$src/wlroots.patch"
 cp "$src"/{henge-composite.c,metal-*.h} render/pixman/
 cp "$src"/{henge-output.h,metal-wire.h} backend/headless/
+cp "$src/henge-scroll.h" types/seat/
 # Current libinput headers add a camera-cover switch unknown to wlroots 0.20.
 chroot /build/devel bash -ec '
     cd /tmp/wlroots-0.20.2

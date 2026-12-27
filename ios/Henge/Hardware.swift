@@ -128,13 +128,13 @@ final class HardwareMouse {
     private var buttonsLogged = 0
     private var motion = PhysicalMouseMotion()
     private var speed: Float = 1
-    private var scrollScale: Float = 1
+    private(set) var scrollScale: Float = 1
     /// nil when Linux is off. An unlocked iPad uses only the UIKit events over
     /// the desktop, so a click on the controls stays in the app.
     private(set) var archPointer: ArchPointer?
     private var captureArch = false
     private var archButtons: UIEvent.ButtonMask = []
-    private var wheel = ScrollWheel()
+    private var scrollRest: DispatchWorkItem?
     /// Click steadying. Pressing a trackpad rolls the finger a little, and iPadOS reports that as motion just
     /// before, during and after the press. The steps sent lately, to take back at a
     /// press, and the motion held back while a button is down, until it is clearly a drag.
@@ -216,15 +216,6 @@ final class HardwareMouse {
         }
     }
 
-    func archScroll(_ translation: CGPoint) {
-        guard archPointer == .absolute else { return }
-        // UIKit reports content translation in points. At the default
-        // speed 24 points are one wheel notch, as for a touch scroll.
-        let step = wheel.move(dx: -Float(translation.x) / 6, dy: -Float(translation.y) / 6,
-                              scale: scrollScale, at: CACurrentMediaTime())
-        if step.x != 0 || step.y != 0 { henge_vm_mouse_scroll(step.x, step.y) }
-    }
-
     /// Back in front, or the pointer lock changed: attach any mouse GameController has now that this hasn't seen (its
     /// connect notice can go by while the app is in the background), and set every mouse's handlers again.
     func refresh() {
@@ -270,7 +261,6 @@ final class HardwareMouse {
         for button in buttons.releaseAll() { henge_vm_mouse_button(button, 0) }
         recentSteps.removeAll()
         resetDrag()
-        wheel = ScrollWheel()
     }
 
     private func attach(_ mouse: GCMouse) {
@@ -368,7 +358,11 @@ final class HardwareMouse {
 
     private func scrolled(dx: Float, dy: Float) {
         guard dx != 0 || dy != 0, archPointer == .relative else { return }
-        let step = wheel.move(dx: dx, dy: dy, scale: scrollScale, at: CACurrentMediaTime())
-        if step.x != 0 || step.y != 0 { henge_vm_mouse_scroll(step.x, step.y) }
+        // GameController counts in its own units, about twelve pixels each.
+        henge_vm_scroll_by(Double(dx * scrollScale * 12), Double(dy * scrollScale * 12))
+        scrollRest?.cancel()
+        let rest = DispatchWorkItem { henge_vm_scroll_stop() }
+        scrollRest = rest
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: rest)
     }
 }

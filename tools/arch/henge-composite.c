@@ -1,6 +1,7 @@
 /* Compiled into wlroots' Pixman backend for Henge only. The host keeps each
    window's pixels, and a frame says what changed and where to draw it. Other
    render targets and rotated surfaces still use upstream Pixman. */
+#include <drm_fourcc.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
@@ -21,22 +22,25 @@ static uint32_t hm_image_bytes;
 static uint64_t hm_frame = 1;
 static struct timespec hm_began;
 
+static void hm_connect(void) {
+    if (hm_registers) return;
+    hm_registers = hm_open(&hm_batch);
+    if (!hm_registers) {
+        wlr_log(WLR_ERROR, "Henge Metal device unavailable");
+        exit(EXIT_FAILURE);
+    }
+    hm_used = sizeof(*hm_batch);
+    hm_batch->count = 0;
+    if (!(hm_registers[HM_FEATURES / 4] & HM_HAS_IMAGES)) {
+        wlr_log(WLR_ERROR, "Henge Metal device too old for this compositor");
+        exit(EXIT_FAILURE);
+    }
+    hm_registers[HM_SURFACE_ENABLE / 4] = HM_ANY_SIZE;
+}
+
 void henge_begin_output(struct wlr_render_pass *pass, bool capture, uint32_t width, uint32_t height) {
     if (!hm_valid_size(width, height)) return;
-    if (!hm_registers) {
-        hm_registers = hm_open(&hm_batch);
-        if (!hm_registers) {
-            wlr_log(WLR_ERROR, "Henge Metal device unavailable");
-            exit(EXIT_FAILURE);
-        }
-        hm_used = sizeof(*hm_batch);
-        hm_batch->count = 0;
-        if (!(hm_registers[HM_FEATURES / 4] & HM_HAS_IMAGES)) {
-            wlr_log(WLR_ERROR, "Henge Metal device too old for this compositor");
-            exit(EXIT_FAILURE);
-        }
-        hm_registers[HM_SURFACE_ENABLE / 4] = HM_ANY_SIZE;
-    }
+    hm_connect();
     if (hm_width != width || hm_height != height) {
         uint32_t mode = hm_mode(width, height);
         hm_registers[HM_OUTPUT / 4] = mode;
@@ -246,6 +250,31 @@ void henge_texture_attach(struct wlr_pixman_texture *texture, pixman_image_t *im
 void henge_texture_destroy(struct wlr_pixman_texture *texture) {
     henge_texture_attach(texture, NULL);
     hm_forget(texture);
+}
+
+/* Gives the host the pointer's picture, or takes it away. */
+bool henge_cursor(struct wlr_buffer *buffer, int hotspot_x, int hotspot_y) {
+    hm_connect();
+    if (!buffer) {
+        hm_registers[HM_CURSOR / 4] = 0;
+        return true;
+    }
+    void *data;
+    uint32_t format;
+    size_t stride;
+    const uint32_t w = buffer->width, h = buffer->height;
+    if (!w || !h || w > HM_CURSOR_AXIS || h > HM_CURSOR_AXIS ||
+        !wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride)) return false;
+    const bool fits = format == DRM_FORMAT_ARGB8888;
+    if (fits) {
+        if (hm_batch->count) hm_send(false);
+        for (uint32_t y = 0; y < h; y++) memcpy(hm_batch->pixels + (size_t)y * w * 4, (uint8_t *)data + y * stride, w * 4);
+        hm_registers[HM_CURSOR_HOTSPOT / 4] = hm_mode((uint16_t)hotspot_x, (uint16_t)hotspot_y);
+        atomic_thread_fence(memory_order_release);
+        hm_registers[HM_CURSOR / 4] = hm_mode(w, h);
+    }
+    wlr_buffer_end_data_ptr_access(buffer);
+    return fits;
 }
 
 /* The host may not have received what the last frames sent. */

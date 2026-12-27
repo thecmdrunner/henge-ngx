@@ -19,7 +19,7 @@ struct OmarchyConsole: View {
     @State private var manual = false
     @State private var showHint = false
     @AppStorage(OmarchyResources.hintsKey) private var hintsShown = 0
-    @AppStorage(OmarchyResources.pointerKey) private var capturePointer = true
+    @AppStorage(OmarchyResources.pointerKey) private var capturePointer = false
     @AppStorage(OmarchyResources.touchKey) private var touchScreen = true
     @AppStorage(OmarchyResources.retinaKey) private var retina = true
     @AppStorage(OmarchyClipboardSync.enabledKey) private var syncClipboard = true

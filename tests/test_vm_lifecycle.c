@@ -83,7 +83,7 @@ static void check_arch_mouse(void) {
     HvVirtio *v = &mouse->vio;
     v->config_write(v, 0, 0x11 | (HV_EV_REL << 8), 2);
     check("Omarchy mouse keeps relative motion and both wheels",
-          v->config[2] == 2 && v->config[8] == 0x43 && v->config[9] == 1);
+          v->config[2] == 2 && v->config[8] == 0x43 && v->config[9] == 0x19);
     v->config_write(v, 0, 0x11 | (HV_EV_ABS << 8), 2);
     check("Omarchy mouse also advertises absolute X and Y", v->config[2] == 1 && v->config[8] == 3);
     for (unsigned i = 0; i < 3; i++) {
@@ -103,6 +103,11 @@ static void check_arch_mouse(void) {
     henge_vm_mouse_move(-4, 7);
     henge_vm_pointer_at(.5, .75);
     henge_vm_mouse_scroll(-1, 1);
+    henge_vm_scroll_by(0, .004); /* less than a unit: it waits */
+    henge_vm_scroll_by(NAN, 1);
+    henge_vm_scroll_by(0, .25);
+    henge_vm_scroll_stop();
+    henge_vm_scroll_stop();
     henge_vm_pointer_at(2, -.25);
     const uint32_t x = (HV_ABS_MAX + 1) / 2, y = 3 * (HV_ABS_MAX + 1) / 4;
     const HvInputEvent syn = {HV_EV_SYN, 0, 0}, x0 = {HV_EV_REL, HV_REL_X, 0}, y0 = {HV_EV_REL, HV_REL_Y, 0};
@@ -113,8 +118,10 @@ static void check_arch_mouse(void) {
         x0, y0, {HV_EV_KEY, HV_BTN_LEFT, 0}, syn,
         {HV_EV_REL, HV_REL_X, (uint32_t)-4}, {HV_EV_REL, HV_REL_Y, 7}, syn,
         {HV_EV_ABS, HV_ABS_X, x ^ 1}, {HV_EV_ABS, HV_ABS_X, x}, {HV_EV_ABS, HV_ABS_Y, y}, syn,
-        x0, y0, {HV_EV_REL, HV_REL_WHEEL, 1}, syn,
-        x0, y0, {HV_EV_REL, HV_REL_HWHEEL, (uint32_t)-1}, syn,
+        {HV_EV_REL, HV_REL_WHEEL_HI_RES, 48 * HV_SCROLL_PIXEL}, syn,
+        {HV_EV_REL, HV_REL_HWHEEL_HI_RES, (uint32_t)(-48 * HV_SCROLL_PIXEL)}, syn,
+        {HV_EV_REL, HV_REL_WHEEL_HI_RES, (uint32_t)-30}, syn,
+        {HV_EV_REL, HV_REL_HWHEEL_HI_RES, HV_SCROLL_STOP}, {HV_EV_REL, HV_REL_WHEEL_HI_RES, HV_SCROLL_STOP}, syn,
         {HV_EV_ABS, HV_ABS_X, HV_ABS_MAX}, {HV_EV_ABS, HV_ABS_Y, 0}, syn
     };
     size_t count = sizeof expected / sizeof expected[0];

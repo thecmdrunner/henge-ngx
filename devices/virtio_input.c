@@ -118,6 +118,10 @@ static void answer(HvVirtioInput *d) {
             set_bit(data, HV_REL_HWHEEL);
             set_bit(data, HV_REL_WHEEL);
             size = 2;
+            if (d->kind == HV_VINPUT_LINUX_MOUSE) {
+                set_bit(data, HV_REL_WHEEL_HI_RES);
+                set_bit(data, HV_REL_HWHEEL_HI_RES);
+            }
         } else if (d->kind == HV_VINPUT_LINUX_MOUSE && subsel == HV_EV_ABS) {
             set_bit(data, HV_ABS_X);
             set_bit(data, HV_ABS_Y);

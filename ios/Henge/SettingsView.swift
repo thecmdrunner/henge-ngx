@@ -111,7 +111,7 @@ private struct DeveloperSettings: View {
     @State private var settingUp = false
     @State private var picking = false
     @State private var problem: String?
-    @AppStorage(OmarchyResources.pointerKey) private var capturePointer = true
+    @AppStorage(OmarchyResources.pointerKey) private var capturePointer = false
     @AppStorage(PhysicalMouseButtons.swapKey) private var swapMouseButtons = false
     @AppStorage(EngineTuning.fastFlushKey) private var fastFlush = true
     @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
@@ -155,7 +155,9 @@ private struct DeveloperSettings: View {
             Section {
                 Toggle("Capture the pointer in full screen", isOn: $capturePointer)
                 Toggle("Swap right and middle buttons", isOn: $swapMouseButtons)
-            } header: { Text("Mouse") }
+            } header: { Text("Mouse") } footer: {
+                Text("Capturing suits games. The pointer then moves without the \(Device.name)’s speed and acceleration.")
+            }
             .listRowBackground(Theme.raised)
             Section {
                 LabeledContent("Increased limit", value: Entitlements.increasedMemory ? "On" : "Off")

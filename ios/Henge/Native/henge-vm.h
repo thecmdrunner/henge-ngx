@@ -192,6 +192,10 @@ void henge_vm_scroll_pair(int id, int phase, int left, int right, int y, uint32_
 void henge_vm_touch_button(int down); /* the pad's full press (a click) */
 /* Put the guest pointer at x, y, each 0..1 across its screen when iPadOS leaves the pointer unlocked. */
 void henge_vm_pointer_at(double x, double y);
+/// Scroll Linux by a distance in its logical pixels: positive is further down and right.
+void henge_vm_scroll_by(double dx, double dy);
+/// The fingers and the momentum after them have come to rest.
+void henge_vm_scroll_stop(void);
 /* The Linux touchscreen (Omarchy only): every finger that changed, as one report. slot 0..9 stays with the finger;
    phase: 0 down, 1 move, 2 up; x, y 0..1 across the screen. */
 typedef struct henge_touch {

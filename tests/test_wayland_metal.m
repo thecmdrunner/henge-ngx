@@ -1,5 +1,6 @@
 /* A real off-screen render. The VM owns only the upload area. */
 #import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #include "wayland_metal.h"
 #include "../tools/arch/metal-wire.h"
 #include <assert.h>
@@ -120,7 +121,7 @@ static void test_modes(HvWayland *gpu, struct hm_packet *packet) {
 /* A program's window lives on the host. Only changes travel. */
 static void test_images(HvWayland *gpu, struct hm_packet *packet, uint32_t *frame, size_t bytes) {
     enum { W = 2060, H = 1500 }; /* larger than the original protocol's cache */
-    assert(hv_wayland_read(gpu, HM_FEATURES, 4) == (HM_HAS_IMAGES | HM_HAS_REFRESH));
+    assert(hv_wayland_read(gpu, HM_FEATURES, 4) == (HM_HAS_IMAGES | HM_HAS_REFRESH | HM_HAS_CURSOR));
     uint32_t used = sizeof *packet, rows = 600;
     packet->count = 1;
     packet->draws[0] = (struct hm_draw){.width = W, .height = H, .flags = HM_DEFINE, .bgra = 5};
@@ -283,6 +284,34 @@ static void test_refresh(HvWayland *gpu) {
     hv_wayland_set_resize_irq(gpu, NULL, NULL);
 }
 
+/* The pointer is a layer of its own: moving it draws nothing. */
+static void test_cursor(HvWayland *gpu, struct hm_packet *packet) {
+    CAMetalLayer *screen = [CAMetalLayer layer];
+    screen.bounds = CGRectMake(0, 0, HM_WIDTH / 2, HM_HEIGHT / 2);
+    screen.drawableSize = CGSizeMake(HM_WIDTH, HM_HEIGHT);
+    hv_wayland_set_layer(gpu, (__bridge void *)screen);
+    assert(hv_wayland_read(gpu, HM_FEATURES, 4) & HM_HAS_CURSOR);
+    memset(packet->pixels, 0xff, 32 * 24 * 4);
+    hv_wayland_write(gpu, HM_CURSOR_HOTSPOT, 4 << 16 | 6, 4);
+    hv_wayland_write(gpu, HM_CURSOR, 32 << 16 | 24, 4);
+    hv_wayland_write(gpu, HM_CURSOR_AT, 104 << 16 | 206, 4);
+    usleep(100000);
+    CALayer *cursor = screen.sublayers.firstObject;
+    assert(cursor && !cursor.hidden && cursor.contents);
+    assert(CGRectEqualToRect(cursor.frame, CGRectMake(50, 100, 16, 12)));
+    /* It may hang over the left and top edges, and a size out of range changes nothing. */
+    hv_wayland_write(gpu, HM_CURSOR_AT, 0, 4);
+    hv_wayland_write(gpu, HM_CURSOR, (HM_CURSOR_AXIS + 1) << 16 | 24, 4);
+    usleep(100000);
+    assert(!cursor.hidden && CGPointEqualToPoint(cursor.frame.origin, CGPointMake(-2, -3)));
+    hv_wayland_write(gpu, HM_CURSOR, 0, 4);
+    usleep(100000);
+    assert(cursor.hidden);
+    hv_wayland_set_layer(gpu, NULL);
+    usleep(100000);
+    assert(!cursor.superlayer);
+}
+
 int main(void) {
     struct hm_packet *packet = calloc(1, HM_CAPACITY);
     size_t bytes = HM_WIDTH * HM_HEIGHT * 4;
@@ -357,6 +386,7 @@ int main(void) {
     test_images(gpu, packet, frame, bytes);
     test_surfaces(gpu, packet, frame, bytes);
     test_refresh(gpu);
+    test_cursor(gpu, packet);
     test_modes(gpu, packet);
     hv_wayland_write(gpu, 4, 1, 4);
     hv_wayland_drain(gpu);

@@ -160,6 +160,9 @@ void hv_vm_scroll_pair(int id, int phase, int left, int right, int y, uint32_t t
 void hv_vm_touch_button(int down); /* the pad's full press (a click) */
 /* Put the guest pointer at x, y, each 0..1 across its screen (Mac USB tablet or Linux virtio mouse). */
 void hv_vm_pointer_at(double x, double y);
+/* Linux: scroll by a distance in logical pixels, positive further down and right. */
+void hv_vm_scroll_by(double dx, double dy);
+void hv_vm_scroll_stop(void); /* fingers and momentum have come to rest */
 /* The Linux guest's touchscreen (nothing on a Mac): every finger that changed, delivered as one report. slot is
    0..HV_TOUCH_SLOTS-1 and stays with the finger, phase is HV_TOUCH_*, x and y are 0..1 across the screen. A
    pause lifts every finger. */

@@ -1725,10 +1725,71 @@ static void wheel_async(uint16_t axis, int amount) {
     dispatch_async_f(pointer_queue(), (void *)(intptr_t)packed, wheel_now);
     end_input();
 }
-void hv_vm_mouse_wheel(int dy) { wheel_async(HV_REL_WHEEL, dy); }
-void hv_vm_mouse_hwheel(int dx) { wheel_async(HV_REL_HWHEEL, dx); }
+/* Fractions of a unit wait for the next movement. Only the pointer queue touches this. */
+static double scroll_rest[2];
+static int scroll_moving[2];
+static const uint16_t scroll_code[] = {HV_REL_HWHEEL_HI_RES, HV_REL_WHEEL_HI_RES};
+
+void hv_vm_scroll_by(double dx, double dy) {
+    if (!board.linux_guest || !isfinite(dx) || !isfinite(dy) || (dx == 0 && dy == 0) || !begin_input(1)) return;
+    in_motion();
+    hv_qos_input(&m);
+    wake_display();
+    dispatch_async(pointer_queue(), ^{
+        if (atomic_load(&input_stopping)) return;
+        const double by[] = {dx, -dy}; /* a wheel counts up as positive */
+        HvInputEvent report[3];
+        unsigned n = 0;
+        for (int i = 0; i < 2; i++) {
+            scroll_rest[i] += fmax(-1e6, fmin(1e6, by[i] * HV_SCROLL_PIXEL));
+            int32_t units = (int32_t)scroll_rest[i];
+            scroll_rest[i] -= units;
+            if (!units) continue;
+            scroll_moving[i] = 1;
+            report[n++] = (HvInputEvent){HV_EV_REL, scroll_code[i], (uint32_t)units};
+        }
+        if (!n) return;
+        report[n++] = (HvInputEvent){HV_EV_SYN, 0, 0};
+        hv_virtio_input_send_events(board.mouse, report, n);
+    });
+    end_input();
+}
+
+void hv_vm_scroll_stop(void) {
+    if (!board.linux_guest || !begin_input(1)) return;
+    dispatch_async(pointer_queue(), ^{
+        if (atomic_load(&input_stopping)) return;
+        HvInputEvent report[3];
+        unsigned n = 0;
+        for (int i = 0; i < 2; i++) {
+            if (scroll_moving[i]) report[n++] = (HvInputEvent){HV_EV_REL, scroll_code[i], HV_SCROLL_STOP};
+            scroll_moving[i] = 0;
+            scroll_rest[i] = 0;
+        }
+        if (!n) return;
+        report[n++] = (HvInputEvent){HV_EV_SYN, 0, 0};
+        hv_virtio_input_send_events(board.mouse, report, n);
+    });
+    end_input();
+}
+
+/* A step of a wheel, for the ways in that count steps. */
+#define LINUX_SCROLL_STEP 48
+
+void hv_vm_mouse_wheel(int dy) {
+    if (board.linux_guest) hv_vm_scroll_by(0, -dy * LINUX_SCROLL_STEP);
+    else wheel_async(HV_REL_WHEEL, dy);
+}
+void hv_vm_mouse_hwheel(int dx) {
+    if (board.linux_guest) hv_vm_scroll_by(dx * LINUX_SCROLL_STEP, 0);
+    else wheel_async(HV_REL_HWHEEL, dx);
+}
 
 void hv_vm_scroll_step(int dx, int dy) {
+    if (board.linux_guest) {
+        hv_vm_scroll_by(dx * LINUX_SCROLL_STEP, -dy * LINUX_SCROLL_STEP);
+        return;
+    }
     if (!begin_input(1)) return;
     HvWheelTicket ticket = hv_scroll_trace_wheel();
     in_motion();
