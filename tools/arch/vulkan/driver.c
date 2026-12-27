@@ -34,7 +34,7 @@ struct Context {
     int fd;
     unsigned slot, serial, queued;
     pid_t pid;
-    bool zink, trace, lost, retiring, provoking;
+    bool zink, angle, trace, lost, retiring, provoking;
     long page;
     uint8_t *shared, *commands, *vram;
     volatile uint32_t *regs;
@@ -212,6 +212,7 @@ static VkResult gCreateInstance(const VkInstanceCreateInfo *input, const VkAlloc
     if (!ctx) return VK_ERROR_OUT_OF_HOST_MEMORY;
     const char *engine = input->pApplicationInfo ? input->pApplicationInfo->pEngineName : NULL;
     ctx->zink = engine && !strcmp(engine, "mesa zink");
+    ctx->angle = engine && !strcmp(engine, "ANGLE");
     ctx->pid = getpid();
     ctx->trace = getenv("HENGE_VK_TRACE") != NULL;
     ctx->page = sysconf(_SC_PAGESIZE);
@@ -294,6 +295,14 @@ static void gGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysicalDevice
             VkPhysicalDeviceProvokingVertexPropertiesEXT *p = (void *)b;
             p->provokingVertexModePerPipeline = provoking_vertex(gpu);
             p->transformFeedbackPreservesTriangleFanProvokingVertex = false;
+        } else if (((Handle *)gpu)->ctx->angle && b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES) {
+            /* With these modes ANGLE offers multisampling behind the scenes,
+               with an image of its own for each texture that is drawn to. It
+               counts on memory that is only there within a pass, which the
+               host has no kind of for them. Chromium has hundreds of MB of
+               such images otherwise, and does well without them. */
+            VkPhysicalDeviceDepthStencilResolveProperties *p = (void *)b;
+            p->supportedDepthResolveModes = p->supportedStencilResolveModes = 0;
         }
 }
 static VkResult gCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
@@ -317,6 +326,20 @@ static VkResult gCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache,
     }
     VkResult r = raw_CreateGraphicsPipelines(device, cache, count, copy, allocator, out);
     free(copy);
+    return r;
+}
+
+/* The wire format wants the array of views, which an imageless framebuffer leaves out. */
+static VkResult gCreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo *input,
+                                   const VkAllocationCallbacks *allocator, VkFramebuffer *out) {
+    if (!(input->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) || !input->attachmentCount)
+        return raw_CreateFramebuffer(device, input, allocator, out);
+    VkImageView *none = calloc(input->attachmentCount, sizeof *none);
+    if (!none) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkFramebufferCreateInfo info = *input;
+    info.pAttachments = none;
+    VkResult r = raw_CreateFramebuffer(device, &info, allocator, out);
+    free(none);
     return r;
 }
 

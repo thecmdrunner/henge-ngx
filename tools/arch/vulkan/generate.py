@@ -80,7 +80,7 @@ QueueBindSparse WaitForFences WaitSemaphores MapMemory MapMemory2 UnmapMemory2
 # handle mapping or other extra work before they appear in the procedure table.
 wrapped = names("""
 WaitForFences WaitSemaphores EnumerateDeviceExtensionProperties MapMemory
-CreateGraphicsPipelines GetPhysicalDeviceFeatures2 GetPhysicalDeviceProperties2
+CreateGraphicsPipelines CreateFramebuffer GetPhysicalDeviceFeatures2 GetPhysicalDeviceProperties2
 """)
 wsi = names("""
 CreateWaylandSurfaceKHR GetPhysicalDeviceWaylandPresentationSupportKHR

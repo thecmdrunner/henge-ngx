@@ -82,8 +82,8 @@ static VkShaderModule shader(VkDevice device, const uint32_t *code, size_t size)
    flat values from the first or the last vertex, all in one render pass. */
 static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProperties *types) {
     const float priority = 1;
-    VkPhysicalDeviceVulkan13Features features = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .dynamicRendering=VK_TRUE};
+    VkPhysicalDeviceVulkan12Features features = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .imagelessFramebuffer=VK_TRUE};
     VkDeviceQueueCreateInfo qci = {.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueCount=1, .pQueuePriorities=&priority};
     const char *extension = VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME;
@@ -144,8 +144,31 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
     VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic = {.sType=VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
         .dynamicStateCount=2, .pDynamicStates=states};
-    VkPipelineRenderingCreateInfo target = {.sType=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-        .colorAttachmentCount=1, .pColorAttachmentFormats=&image_info.format};
+
+    /* Without a view until the pass begins, as ANGLE does it. The wire format still wants the array. */
+    VkAttachmentDescription described = {.format=image_info.format, .samples=VK_SAMPLE_COUNT_1_BIT,
+        .loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp=VK_ATTACHMENT_STORE_OP_STORE,
+        .finalLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL};
+    VkAttachmentReference color = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass = {.colorAttachmentCount=1, .pColorAttachments=&color};
+    VkSubpassDependency after = {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, 0};
+    VkRenderPassCreateInfo pass_info = {.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount=1,
+        .pAttachments=&described, .subpassCount=1, .pSubpasses=&subpass, .dependencyCount=1, .pDependencies=&after};
+    VkRenderPass pass;
+    assert(gCreateRenderPass(device, &pass_info, NULL, &pass) == VK_SUCCESS);
+    VkFramebufferAttachmentImageInfo promised = {.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO,
+        .usage=image_info.usage, .width=N*CELLS, .height=N, .layerCount=1,
+        .viewFormatCount=1, .pViewFormats=&image_info.format};
+    VkFramebufferAttachmentsCreateInfo promise = {.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO,
+        .attachmentImageInfoCount=1, .pAttachmentImageInfos=&promised};
+    VkImageView none = VK_NULL_HANDLE;
+    VkFramebufferCreateInfo frame_info = {.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .pNext=&promise,
+        .flags=VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT, .renderPass=pass, .attachmentCount=1,
+        .pAttachments=&none, .width=N*CELLS, .height=N, .layers=1};
+    VkFramebuffer frame;
+    assert(raw_CreateFramebuffer(device, &frame_info, NULL, &frame) == VK_SUCCESS);
+
     const VkPrimitiveTopology shapes[] = {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     VkPipelineInputAssemblyStateCreateInfo assembly[CELLS];
@@ -159,7 +182,7 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
             .sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth=1,
             .flags=i & 1 ? HVK_LAST_VERTEX : 0};
         infos[i] = (VkGraphicsPipelineCreateInfo){.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-            .pNext=&target, .stageCount=2, .pStages=stages, .pVertexInputState=&input,
+            .renderPass=pass, .stageCount=2, .pStages=stages, .pVertexInputState=&input,
             .pInputAssemblyState=&assembly[i], .pViewportState=&viewport, .pRasterizationState=&raster[i],
             .pMultisampleState=&samples, .pColorBlendState=&blending, .pDynamicState=&dynamic, .layout=layout};
     }
@@ -174,17 +197,12 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
     assert(gAllocateCommandBuffers(device, &ac, &cmd) == VK_SUCCESS);
     VkCommandBufferBeginInfo begin = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     assert(gBeginCommandBuffer(cmd, &begin) == VK_SUCCESS);
-    VkImageMemoryBarrier barrier = {.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .newLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        .image=image, .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
-        .subresourceRange=whole};
-    gCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        0,0,NULL,0,NULL,1,&barrier);
-    VkRenderingAttachmentInfo attachment = {.sType=VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView=view,
-        .imageLayout=barrier.newLayout, .loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp=VK_ATTACHMENT_STORE_OP_STORE};
-    VkRenderingInfo rendering = {.sType=VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea={{0,0},{N*CELLS,N}},
-        .layerCount=1, .colorAttachmentCount=1, .pColorAttachments=&attachment};
-    gCmdBeginRendering(cmd, &rendering);
+    VkClearValue clear = {0};
+    VkRenderPassAttachmentBeginInfo views = {.sType=VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
+        .attachmentCount=1, .pAttachments=&view};
+    VkRenderPassBeginInfo rendering = {.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .pNext=&views,
+        .renderPass=pass, .framebuffer=frame, .renderArea={{0,0},{N*CELLS,N}}, .clearValueCount=1, .pClearValues=&clear};
+    gCmdBeginRenderPass(cmd, &rendering, VK_SUBPASS_CONTENTS_INLINE);
     gCmdBindIndexBuffer(cmd, buffer, N*N*CELLS*4, VK_INDEX_TYPE_UINT16);
     for (unsigned i = 0; i < CELLS; ++i) {
         VkViewport port = {N*i,0,N,N,0,1};
@@ -195,15 +213,9 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
         if (i / 2 == 2) gCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
         else gCmdDraw(cmd, 4, 1, i / 2 * 4, 0);
     }
-    gCmdEndRendering(cmd);
-    barrier.oldLayout = barrier.newLayout;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    barrier.srcAccessMask = barrier.dstAccessMask;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    gCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        0,0,NULL,0,NULL,1,&barrier);
+    gCmdEndRenderPass(cmd);
     VkBufferImageCopy copy = {.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}, .imageExtent=image_info.extent};
-    gCmdCopyImageToBuffer(cmd, image, barrier.newLayout, buffer, 1, &copy);
+    gCmdCopyImageToBuffer(cmd, image, described.finalLayout, buffer, 1, &copy);
     assert(gEndCommandBuffer(cmd) == VK_SUCCESS);
     VkSubmitInfo submit = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount=1, .pCommandBuffers=&cmd};
     assert(gQueueSubmit(q, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS);
@@ -227,6 +239,8 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
     gDestroyShaderModule(device, vertex, NULL);
     gDestroyShaderModule(device, fragment, NULL);
     gDestroyPipelineLayout(device, layout, NULL);
+    gDestroyFramebuffer(device, frame, NULL);
+    gDestroyRenderPass(device, pass, NULL);
     gDestroyImageView(device, view, NULL);
     gDestroyImage(device, image, NULL);
     gFreeMemory(device, image_memory, NULL);
