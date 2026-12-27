@@ -1,5 +1,13 @@
 # Changelog
 
+## Rove 0.1.1
+
+- The desktop follows the iPad's screen at its full resolution, up to 120 Hz: windows, menus, scrolling and animations. Video and software-drawn windows stay at 60.
+- The pointer moves when the iPad reports it, on a layer of its own. Scrolling has the iPad's distance and momentum.
+- Chrome and Chromium draw on the GPU, and keep their sandbox. The guest GPU may use up to 3 GB on a 16 GB iPad.
+- Less power and fewer disk writes while Linux is idle.
+- Malformed render passes from Linux no longer crash the app.
+
 ## Rove 0.1.0
 
 - The app is now Rove: one Linux and one screen. macOS is gone from it.
