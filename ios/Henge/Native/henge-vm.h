@@ -220,6 +220,8 @@ int henge_vm_arch_painted(void);
 void henge_vm_arch_resize(uint32_t width, uint32_t height, uint32_t scale);
 int henge_vm_arch_controls(int hidden);
 /// How many frames have gone to it.
+/* 0 takes Linux's network cable out, 1 puts it back in. */
+void henge_vm_arch_network(int up);
 uint64_t henge_vm_gpu_frames(void);
 /* 1 while the Mac has its display off (it turns it off after some idle minutes, 2 on battery); any input from the
    iPad turns it on again. */

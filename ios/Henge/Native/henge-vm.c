@@ -503,6 +503,12 @@ int henge_vm_arch_controls(int hidden) {
     return request;
 }
 
+void henge_vm_arch_network(int up) {
+    if (!lock_arch_link()) return;
+    hv_virtio_net_set_link(hv_vm_board()->net, up);
+    unlock_arch_link();
+}
+
 void henge_vm_arch_status(const char *zone, int percent, int plugged, int thermal, int cpu, int dark) {
     HvArchLink *d = lock_arch_link();
     if (!d) return;

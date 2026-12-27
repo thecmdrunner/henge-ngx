@@ -191,6 +191,7 @@ final class OmarchySession {
         device.isBatteryMonitoringEnabled = true
         var host = OmarchyHostStatus()
         HengeLog.logFootprint("omarchy-start")
+        var cable = OmarchyCable()
         defer {
             monitorSleep = nil
             device.isBatteryMonitoringEnabled = wasMonitoring
@@ -224,6 +225,7 @@ final class OmarchySession {
             if active && phase == .running {
                 host.update(device)
             } else {
+                cable.update()
                 host = OmarchyHostStatus()
             }
             if active && ContinuousClock.now >= nextSample {
@@ -247,6 +249,22 @@ final class OmarchySession {
 }
 
 /// Reuse the session monitor's wakeups. A fresh sample after resume keeps
+/// Without a network on the iPad, programs in Linux see a working cable and nobody at the other end, so they try again
+/// every few seconds. After half a minute take the cable out, so they wait. It goes back in as soon as there is a network.
+private struct OmarchyCable {
+    private var lost: ContinuousClock.Instant?
+    private var pluggedIn = true
+
+    @MainActor mutating func update() {
+        lost = JITSetup.shared.networkSituation == .offline ? lost ?? .now : nil
+        let plug = lost.map { $0.duration(to: .now) < .seconds(30) } ?? true
+        guard plug != pluggedIn else { return }
+        pluggedIn = plug
+        henge_vm_arch_network(plug ? 1 : 0)
+        HengeLog.log("omarchy", plug ? "The network is back" : "No network, so Linux's cable is out")
+    }
+}
+
 /// time spent suspended out of the CPU readout in the Wayland panel.
 private struct OmarchyHostStatus {
     private var wall: UInt64 = 0
