@@ -24,7 +24,7 @@ MVK_SIM = $(VK_BUILD)/native-simulator/MoltenVK/MoltenVK
 MVK_MAC_LIB = $(MVK_MAC)/static/MoltenVK.xcframework/macos-arm64_x86_64/libMoltenVK.a
 MVK_IOS_LIB = $(MVK_IOS)/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a
 MVK_SIM_LIB = $(MVK_SIM)/static/MoltenVK.xcframework/ios-arm64_x86_64-simulator/libMoltenVK.a
-VK_HEADERS = $(VK_SRC)/codec.h $(VK_SRC)/protocol.h devices/arch_vulkan.h devices/wayland_metal.h tools/arch/metal-wire.h
+VK_HEADERS = $(VK_SRC)/codec.h $(VK_SRC)/protocol.h $(VK_SRC)/features.h devices/arch_provoking.h devices/arch_vulkan.h devices/wayland_metal.h tools/arch/metal-wire.h
 VK_GENERATED = $(VK_BUILD)/generated/.registry
 VK_FLAGS = -I$(VK_BUILD)/generated -I$(VK_SRC)
 ifeq ($(HENGE_VULKAN),1)

@@ -7,6 +7,8 @@
 #include <stdio.h>
 #define VK_ENABLE_BETA_EXTENSIONS
 #include "codec.h"
+#include "features.h"
+#include "flat-spv.h"
 
 static HvArchVulkan *gpu;
 static struct hvk_exchange *mail;
@@ -69,13 +71,178 @@ static VkDeviceMemory storage(VkDevice device, VkPhysicalDeviceMemoryProperties 
     abort();
 }
 
+static VkShaderModule shader(VkDevice device, const uint32_t *code, size_t size) {
+    VkShaderModuleCreateInfo info = {.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize=size, .pCode=code};
+    VkShaderModule module;
+    assert(gCreateShaderModule(device, &info, NULL, &module) == VK_SUCCESS);
+    return module;
+}
+
+/* Draw two triangles as a strip, a fan and a list, with pipelines that take
+   flat values from the first or the last vertex, all in one render pass. */
+static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProperties *types) {
+    const float priority = 1;
+    VkPhysicalDeviceVulkan13Features features = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+        .dynamicRendering=VK_TRUE};
+    VkDeviceQueueCreateInfo qci = {.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueCount=1, .pQueuePriorities=&priority};
+    const char *extension = VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME;
+    VkDeviceCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext=&features,
+        .queueCreateInfoCount=1, .pQueueCreateInfos=&qci,
+        .enabledExtensionCount=1, .ppEnabledExtensionNames=&extension};
+    VkDevice device;
+    assert(gCreateDevice(physical, &ci, NULL, &device) == VK_SUCCESS);
+    VkQueue q;
+    gGetDeviceQueue(device, 0, 0, &q);
+
+    enum { N = 16, CELLS = 6 };
+    VkMemoryRequirements req;
+    VkBuffer buffer;
+    VkBufferCreateInfo bi = {.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size=N*N*CELLS*4 + 6*2,
+        .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
+    assert(gCreateBuffer(device, &bi, NULL, &buffer) == VK_SUCCESS);
+    gGetBufferMemoryRequirements(device, buffer, &req);
+    VkDeviceMemory memory = storage(device, types, &req,
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    assert(gBindBufferMemory(device, buffer, memory, 0) == VK_SUCCESS);
+    void *offset = NULL;
+    assert(raw_MapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &offset) == VK_SUCCESS);
+    uint8_t *pixels = (uint8_t *)mail + HVK_CONTROL_SIZE + (uintptr_t)offset;
+    memcpy(pixels + N*N*CELLS*4, (uint16_t[]){0,1,2, 2,1,3}, 6*2);
+
+    VkImage image;
+    VkImageCreateInfo image_info = {.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType=VK_IMAGE_TYPE_2D, .format=VK_FORMAT_R8G8B8A8_UNORM, .extent={N*CELLS,N,1},
+        .mipLevels=1, .arrayLayers=1, .samples=VK_SAMPLE_COUNT_1_BIT, .tiling=VK_IMAGE_TILING_OPTIMAL,
+        .usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+    assert(gCreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
+    gGetImageMemoryRequirements(device, image, &req);
+    VkDeviceMemory image_memory = storage(device, types, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    assert(gBindImageMemory(device, image, image_memory, 0) == VK_SUCCESS);
+    VkImageSubresourceRange whole = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+    VkImageView view;
+    VkImageViewCreateInfo view_info = {.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image=image,
+        .viewType=VK_IMAGE_VIEW_TYPE_2D, .format=image_info.format, .subresourceRange=whole};
+    assert(gCreateImageView(device, &view_info, NULL, &view) == VK_SUCCESS);
+
+    VkPipelineLayout layout;
+    VkPipelineLayoutCreateInfo layout_info = {.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    assert(gCreatePipelineLayout(device, &layout_info, NULL, &layout) == VK_SUCCESS);
+    VkShaderModule vertex = shader(device, flat_vertex, sizeof flat_vertex);
+    VkShaderModule fragment = shader(device, flat_fragment, sizeof flat_fragment);
+    VkPipelineShaderStageCreateInfo stages[] = {
+        {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage=VK_SHADER_STAGE_VERTEX_BIT, .module=vertex, .pName="main"},
+        {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage=VK_SHADER_STAGE_FRAGMENT_BIT, .module=fragment, .pName="main"}};
+    VkPipelineVertexInputStateCreateInfo input = {.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineViewportStateCreateInfo viewport = {.sType=VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount=1, .scissorCount=1};
+    VkPipelineMultisampleStateCreateInfo samples = {.sType=VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples=VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineColorBlendAttachmentState blend = {.colorWriteMask=0xf};
+    VkPipelineColorBlendStateCreateInfo blending = {.sType=VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount=1, .pAttachments=&blend};
+    VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic = {.sType=VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount=2, .pDynamicStates=states};
+    VkPipelineRenderingCreateInfo target = {.sType=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount=1, .pColorAttachmentFormats=&image_info.format};
+    const VkPrimitiveTopology shapes[] = {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    VkPipelineInputAssemblyStateCreateInfo assembly[CELLS];
+    VkPipelineRasterizationStateCreateInfo raster[CELLS];
+    VkGraphicsPipelineCreateInfo infos[CELLS];
+    VkPipeline pipelines[CELLS];
+    for (unsigned i = 0; i < CELLS; ++i) {
+        assembly[i] = (VkPipelineInputAssemblyStateCreateInfo){
+            .sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology=shapes[i / 2]};
+        raster[i] = (VkPipelineRasterizationStateCreateInfo){
+            .sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth=1,
+            .flags=i & 1 ? HVK_LAST_VERTEX : 0};
+        infos[i] = (VkGraphicsPipelineCreateInfo){.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .pNext=&target, .stageCount=2, .pStages=stages, .pVertexInputState=&input,
+            .pInputAssemblyState=&assembly[i], .pViewportState=&viewport, .pRasterizationState=&raster[i],
+            .pMultisampleState=&samples, .pColorBlendState=&blending, .pDynamicState=&dynamic, .layout=layout};
+    }
+    assert(raw_CreateGraphicsPipelines(device, VK_NULL_HANDLE, CELLS, infos, NULL, pipelines) == VK_SUCCESS);
+
+    VkCommandPool pool;
+    VkCommandPoolCreateInfo pc = {.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    assert(gCreateCommandPool(device, &pc, NULL, &pool) == VK_SUCCESS);
+    VkCommandBufferAllocateInfo ac = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool=pool, .commandBufferCount=1, .level=VK_COMMAND_BUFFER_LEVEL_PRIMARY};
+    VkCommandBuffer cmd;
+    assert(gAllocateCommandBuffers(device, &ac, &cmd) == VK_SUCCESS);
+    VkCommandBufferBeginInfo begin = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    assert(gBeginCommandBuffer(cmd, &begin) == VK_SUCCESS);
+    VkImageMemoryBarrier barrier = {.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .newLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .image=image, .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .subresourceRange=whole};
+    gCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        0,0,NULL,0,NULL,1,&barrier);
+    VkRenderingAttachmentInfo attachment = {.sType=VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView=view,
+        .imageLayout=barrier.newLayout, .loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp=VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo rendering = {.sType=VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea={{0,0},{N*CELLS,N}},
+        .layerCount=1, .colorAttachmentCount=1, .pColorAttachments=&attachment};
+    gCmdBeginRendering(cmd, &rendering);
+    gCmdBindIndexBuffer(cmd, buffer, N*N*CELLS*4, VK_INDEX_TYPE_UINT16);
+    for (unsigned i = 0; i < CELLS; ++i) {
+        VkViewport port = {N*i,0,N,N,0,1};
+        VkRect2D scissor = {{N*i,0},{N,N}};
+        gCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[i]);
+        gCmdSetViewport(cmd, 0, 1, &port);
+        gCmdSetScissor(cmd, 0, 1, &scissor);
+        if (i / 2 == 2) gCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
+        else gCmdDraw(cmd, 4, 1, i / 2 * 4, 0);
+    }
+    gCmdEndRendering(cmd);
+    barrier.oldLayout = barrier.newLayout;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.srcAccessMask = barrier.dstAccessMask;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    gCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,0,NULL,0,NULL,1,&barrier);
+    VkBufferImageCopy copy = {.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}, .imageExtent=image_info.extent};
+    gCmdCopyImageToBuffer(cmd, image, barrier.newLayout, buffer, 1, &copy);
+    assert(gEndCommandBuffer(cmd) == VK_SUCCESS);
+    VkSubmitInfo submit = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount=1, .pCommandBuffers=&cmd};
+    assert(gQueueSubmit(q, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS);
+    hv_arch_vulkan_drain(gpu);
+
+    /* The vertex each of the two triangles took its value from. The last-vertex
+       fan should be 7 and 8: see arch_provoking.h. */
+    const uint8_t expected[CELLS][2] = {{1,2}, {3,4}, {6,7}, {5,5}, {1,3}, {3,4}};
+    for (unsigned i = 0; i < CELLS; ++i) {
+        bool fan = i / 2 == 1;
+        const uint8_t *cell = pixels + i*N*4, *a = cell + ((fan ? N-3 : 2)*N*CELLS + 2)*4,
+                      *b = cell + ((fan ? 2 : N-3)*N*CELLS + N-3)*4;
+        if (*a != expected[i][0] || *b != expected[i][1]) {
+            fprintf(stderr, "flat shading case %u took vertices %u and %u, not %u and %u\n",
+                    i, *a, *b, expected[i][0], expected[i][1]);
+            abort();
+        }
+    }
+    for (unsigned i = 0; i < CELLS; ++i) gDestroyPipeline(device, pipelines[i], NULL);
+    gDestroyCommandPool(device, pool, NULL);
+    gDestroyShaderModule(device, vertex, NULL);
+    gDestroyShaderModule(device, fragment, NULL);
+    gDestroyPipelineLayout(device, layout, NULL);
+    gDestroyImageView(device, view, NULL);
+    gDestroyImage(device, image, NULL);
+    gFreeMemory(device, image_memory, NULL);
+    gUnmapMemory(device, memory);
+    gDestroyBuffer(device, buffer, NULL);
+    gFreeMemory(device, memory, NULL);
+    gDestroyDevice(device, NULL);
+}
+
 static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon) {
     assert(send_record(OP_Open, 0) == VK_SUCCESS);
     assert(hv_arch_vulkan_read(gpu, 8, 4) == 1);
     VkPhysicalDevice physical = (VkPhysicalDevice)mail->physical;
     VkPhysicalDeviceDriverProperties driver = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 props = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext=&driver};
-    gGetPhysicalDeviceProperties2(physical, &props);
+    raw_GetPhysicalDeviceProperties2(physical, &props);
     assert(props.pNext == &driver && !driver.pNext);
     assert(!strncmp(props.properties.deviceName, "Henge Metal", 11));
     assert(!driver.conformanceVersion.major && props.properties.apiVersion == VK_API_VERSION_1_3);
@@ -103,6 +270,7 @@ static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon)
     VkPhysicalDeviceMemoryProperties types;
     gGetPhysicalDeviceMemoryProperties(physical, &types);
     assert(types.memoryTypeCount && types.memoryHeaps[0].size <= 768u << 20);
+    if (hv_arch_vulkan_read(gpu, HVK_FEATURES * 4, 4) & HVK_PROVOKING_VERTEX) flat_shading(physical, &types);
     const float priority = 1;
     VkDeviceQueueCreateInfo qci = {.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueCount=1, .pQueuePriorities=&priority};

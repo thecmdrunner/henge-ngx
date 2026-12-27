@@ -17,6 +17,7 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_icd.h>
 #include "codec.h"
+#include "features.h"
 #include "vk-local.inc"
 
 typedef struct Context Context;
@@ -33,7 +34,7 @@ struct Context {
     int fd;
     unsigned slot, serial, queued;
     pid_t pid;
-    bool zink, trace, lost, retiring;
+    bool zink, trace, lost, retiring, provoking;
     long page;
     uint8_t *shared, *commands, *vram;
     volatile uint32_t *regs;
@@ -236,6 +237,7 @@ static VkResult gCreateInstance(const VkInstanceCreateInfo *input, const VkAlloc
     result = control(ctx, OP_Open);
     if (result != VK_SUCCESS) goto fail;
     ctx->serial = ctx->mail->serial;
+    ctx->provoking = ctx->regs[HVK_FEATURES] & HVK_PROVOKING_VERTEX;
     *instance = (VkInstance)dispatchable(ctx, K_Instance, ctx->mail->instance, 0, 0);
     ctx->physical = (VkPhysicalDevice)dispatchable(ctx, K_PhysicalDevice, ctx->mail->physical, 0, 0);
     if (*instance && ctx->physical) return VK_SUCCESS;
@@ -258,9 +260,64 @@ static VkResult gEnumerateInstanceLayerProperties(uint32_t *n, VkLayerProperties
 static VkResult gEnumerateDeviceLayerProperties(VkPhysicalDevice gpu, uint32_t *n, VkLayerProperties *out) {
     return gEnumerateInstanceLayerProperties(n, out);
 }
+
+/* The host handles last-vertex flat shading itself, because MoltenVK has no
+   such extension. The wire format does not know its structures either. */
+static bool provoking_vertex(const void *dispatch) {
+    return ((const Handle *)dispatch)->ctx->provoking;
+}
 static VkResult gEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer,
                                                     uint32_t *n, VkExtensionProperties *out) {
-    return raw_EnumerateDeviceExtensionProperties(gpu, layer, n, out);
+    if (layer || !provoking_vertex(gpu)) return raw_EnumerateDeviceExtensionProperties(gpu, layer, n, out);
+    uint32_t space = *n;
+    if (out && !space) return VK_INCOMPLETE;
+    if (out) --*n;
+    VkResult r = raw_EnumerateDeviceExtensionProperties(gpu, NULL, n, out);
+    if (r < 0) return r;
+    if (out) out[*n] = (VkExtensionProperties){VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, VK_EXT_PROVOKING_VERTEX_SPEC_VERSION};
+    ++*n;
+    return r;
+}
+static void gGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDeviceFeatures2 *out) {
+    raw_GetPhysicalDeviceFeatures2(gpu, out);
+    for (VkBaseOutStructure *b = out->pNext; b; b = b->pNext)
+        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT) {
+            VkPhysicalDeviceProvokingVertexFeaturesEXT *f = (void *)b;
+            f->provokingVertexLast = provoking_vertex(gpu);
+            f->transformFeedbackPreservesProvokingVertex = false;
+        }
+}
+static void gGetPhysicalDeviceProperties2(VkPhysicalDevice gpu, VkPhysicalDeviceProperties2 *out) {
+    raw_GetPhysicalDeviceProperties2(gpu, out);
+    for (VkBaseOutStructure *b = out->pNext; b; b = b->pNext)
+        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT) {
+            VkPhysicalDeviceProvokingVertexPropertiesEXT *p = (void *)b;
+            p->provokingVertexModePerPipeline = provoking_vertex(gpu);
+            p->transformFeedbackPreservesTriangleFanProvokingVertex = false;
+        }
+}
+static VkResult gCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
+        const VkGraphicsPipelineCreateInfo *infos, const VkAllocationCallbacks *allocator, VkPipeline *out) {
+    if (!provoking_vertex(device) || !count)
+        return raw_CreateGraphicsPipelines(device, cache, count, infos, allocator, out);
+    VkGraphicsPipelineCreateInfo *copy = malloc(count * (sizeof *copy + sizeof(VkPipelineRasterizationStateCreateInfo)));
+    if (!copy) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkPipelineRasterizationStateCreateInfo *states = (void *)(copy + count);
+    memcpy(copy, infos, count * sizeof *copy);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!infos[i].pRasterizationState) continue;
+        for (const VkBaseInStructure *b = infos[i].pRasterizationState->pNext; b; b = b->pNext)
+            if (b->sType == VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT &&
+                ((const VkPipelineRasterizationProvokingVertexStateCreateInfoEXT *)b)->provokingVertexMode ==
+                    VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT) {
+                states[i] = *infos[i].pRasterizationState;
+                states[i].flags |= HVK_LAST_VERTEX;
+                copy[i].pRasterizationState = &states[i];
+            }
+    }
+    VkResult r = raw_CreateGraphicsPipelines(device, cache, count, copy, allocator, out);
+    free(copy);
+    return r;
 }
 
 static VkResult gEnumerateInstanceExtensionProperties(const char *layer, uint32_t *n, VkExtensionProperties *out) {

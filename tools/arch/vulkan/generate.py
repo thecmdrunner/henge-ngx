@@ -80,6 +80,7 @@ QueueBindSparse WaitForFences WaitSemaphores MapMemory MapMemory2 UnmapMemory2
 # handle mapping or other extra work before they appear in the procedure table.
 wrapped = names("""
 WaitForFences WaitSemaphores EnumerateDeviceExtensionProperties MapMemory
+CreateGraphicsPipelines GetPhysicalDeviceFeatures2 GetPhysicalDeviceProperties2
 """)
 wsi = names("""
 CreateWaylandSurfaceKHR GetPhysicalDeviceWaylandPresentationSupportKHR
@@ -95,7 +96,7 @@ GetDeviceGroupSurfacePresentModesKHR GetPhysicalDevicePresentRectanglesKHR
 # Handwritten adapters run in the native process after decoding. The normal
 # allocator and mapping entrypoints never accept guest pointers.
 native = names("""
-CreateDevice CreateImage AllocateMemory GetPhysicalDeviceProperties GetPhysicalDeviceProperties2
+CreateDevice CreateImage CreateGraphicsPipelines AllocateMemory GetPhysicalDeviceProperties GetPhysicalDeviceProperties2
 GetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties2
 GetPhysicalDeviceFeatures GetPhysicalDeviceFeatures2
 GetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties2

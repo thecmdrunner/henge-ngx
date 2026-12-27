@@ -14,6 +14,8 @@
 #define VK_USE_PLATFORM_METAL_EXT 1
 #define VK_ENABLE_BETA_EXTENSIONS 1
 #include "../tools/arch/vulkan/codec.h"
+#include "../tools/arch/vulkan/features.h"
+#include "arch_provoking.h"
 
 enum { OBJECTS = 32768, MAX_LOGICAL = 4, PAGES = HVK_MEMORY_SIZE / HVK_PAGE };
 #define HEAP_BYTES (768u << 20)
@@ -333,7 +335,8 @@ static VkResult host_CreateDevice(Wire *p, VkPhysicalDevice gpu, const VkDeviceC
     for (uint32_t i = 0; i < input->enabledExtensionCount; ++i) {
         const char *name = input->ppEnabledExtensionNames[i];
         if (!strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
-            !strcmp(name, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) continue;
+            !strcmp(name, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME) ||
+            (!strcmp(name, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME) && provoking_vertex())) continue;
         if (!supported(name)) return VK_ERROR_EXTENSION_NOT_PRESENT;
         names[n++] = name;
     }
@@ -344,6 +347,30 @@ static VkResult host_CreateDevice(Wire *p, VkPhysicalDevice gpu, const VkDeviceC
     info.enabledExtensionCount = n;
     info.ppEnabledExtensionNames = names;
     return vkCreateDevice(gpu, &info, NULL, out);
+}
+
+static bool take_last_vertex(const VkGraphicsPipelineCreateInfo *info) {
+    VkPipelineRasterizationStateCreateInfo *state = (void *)info->pRasterizationState;
+    bool last = state && state->flags & HVK_LAST_VERTEX;
+    if (state) state->flags = 0;
+    return last;
+}
+
+/* Split the call only where its pipelines differ. */
+static VkResult host_CreateGraphicsPipelines(Wire *p, VkDevice device, VkPipelineCache cache, uint32_t count,
+                                             const VkGraphicsPipelineCreateInfo *infos,
+                                             const VkAllocationCallbacks *allocator, VkPipeline *out) {
+    (void)p; (void)allocator;
+    VkResult result = VK_SUCCESS;
+    bool next = count && take_last_vertex(infos);
+    for (uint32_t start = 0, end; start < count; start = end) {
+        last_vertex = next;
+        for (end = start + 1; end < count && (next = take_last_vertex(infos + end)) == last_vertex; end++) {}
+        VkResult r = vkCreateGraphicsPipelines(device, cache, end - start, infos + start, NULL, out + start);
+        if (r != VK_SUCCESS) result = r;
+    }
+    last_vertex = false;
+    return result;
 }
 
 static VkResult host_CreateImage(Wire *p, VkDevice device, const VkImageCreateInfo *input,
@@ -812,6 +839,7 @@ uint64_t hv_arch_vulkan_read(void *opaque, uint64_t off, unsigned size) {
     if (off == 0) return HVK_MAGIC;
     if (off == 4) return HVK_REVISION;
     if (off == 8) return atomic_load(&gpu->active);
+    if (off == HVK_FEATURES * 4) return provoking_vertex() ? HVK_PROVOKING_VERTEX : 0;
     return 0;
 }
 
