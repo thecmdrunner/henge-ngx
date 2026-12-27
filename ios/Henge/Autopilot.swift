@@ -28,6 +28,7 @@ import UIKit
 ///   pinch X Y FROM TO MS   two fingers around X Y, their distance going from FROM to TO (fractions of the width)
 ///   move X1 Y1 X2 Y2 MS [BUTTON]   the pointer there and back twice, 120 reports a second, holding a button (0 is left)
 ///   wheel N MS         N wheel steps, 30 times a second
+///   scroll N MS        N pixels a second, 120 times a second
 ///   frames [NAME]      start timing Linux's frames, or stop and write them to Documents/NAME as CSV
 ///   env NAME [VALUE]   set (or unset) an engine environment setting for the next start
 ///   log TEXT           a marker in henge.log
@@ -210,6 +211,11 @@ enum Autopilot {
             let v = arg.split(separator: " ").compactMap { Double($0) }
             guard v.count == 2 else { HengeLog.log("autopilot", "wheel wants N MS"); return }
             await pace(milliseconds: v[1], rate: 30) { _ in henge_vm_mouse_scroll(0, Int32(v[0])) }
+        case "scroll": // PIXELS-A-SECOND MS, in the steps a hand on a trackpad makes
+            let v = arg.split(separator: " ").compactMap { Double($0) }
+            guard v.count == 2 else { HengeLog.log("autopilot", "scroll wants PIXELS MS"); return }
+            await pace(milliseconds: v[1], rate: 120) { _ in henge_vm_scroll_by(0, v[0] / 120) }
+            henge_vm_scroll_stop()
         case "frames":
             henge_vm_arch_frames(arg.isEmpty ? nil : docs.appendingPathComponent(arg).path)
             HengeLog.log("autopilot", HengeLog.processPowerCounters())
