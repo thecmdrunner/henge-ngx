@@ -555,6 +555,14 @@ test-jit-advice: $(B)/test_jit_advice
 	$(B)/test_jit_advice
 .PHONY: test-jit-advice
 
+# The app's own VPN turns packets for 10.7.0.1 around and drops the rest.
+$(B)/test_loopback_packet: ios/LoopbackTunnel/LoopbackPacket.swift tests/test_loopback_packet.swift | $(B)
+	xcrun --sdk macosx swiftc $^ -o $@
+
+test-loopback-packet: $(B)/test_loopback_packet
+	$(B)/test_loopback_packet
+.PHONY: test-loopback-packet
+
 $(B)/test_tailscale_restore: ios/Henge/JIT/TailscaleRestore.swift tests/test_tailscale_restore.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 

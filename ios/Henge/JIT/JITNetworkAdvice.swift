@@ -70,15 +70,15 @@ enum JITNetworkAdvice {
         if problem == .pairing {
             return JITAdvice(
                 message: "This device closed the connection, which usually means it no longer accepts "
-                       + "henge-ngx's pairing. Pair again, and check that \(vpn) is connected.",
+                       + "Rove's pairing. Pair again, and check that \(vpn) is connected.",
                 actions: [.pairAgain, .connectVPN])
         }
         guard situation == .cellularOnly else {
-            return JITAdvice(message: "henge-ngx couldn't reach this device. Connect \(vpn), then try again.",
+            return JITAdvice(message: "Rove couldn't reach this device. Connect \(vpn), then try again.",
                              actions: [.connectVPN])
         }
         return JITAdvice(
-            message: "\(vpn) can show Connected while iOS still sends henge-ngx's connection over cellular. "
+            message: "\(vpn) can show Connected while iOS still sends Rove's connection over cellular. "
                    + "Turn Cellular Data off in Control Center, wait 2 seconds, then turn it back on. "
                    + "Or join any Wi-Fi once; a hotspot works. "
                    + "Keep \(vpn) connected, turn off other VPNs such as Tailscale, then try again.",

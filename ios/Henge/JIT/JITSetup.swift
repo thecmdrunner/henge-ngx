@@ -138,12 +138,12 @@ final class JITCoordinator: ObservableObject {
 
     var automaticDescription: String {
         switch resolvedMethod {
-        case .stikDebug: return "StikDebug is installed, so henge-ngx will open it."
-        case .trollStore: return "TrollStore is installed, so henge-ngx will ask it to enable JIT."
+        case .stikDebug: return "StikDebug is installed, so Rove will open it."
+        case .trollStore: return "TrollStore is installed, so Rove will ask it to enable JIT."
         case .jailbreak: return "This device is jailbroken, so JIT comes from the jailbreak's Allow JIT in Apps setting."
         default: return hasPairing
-            ? "henge-ngx will use its paired built-in helper."
-            : "StikDebug, TrollStore and a jailbreak were not found, so henge-ngx will use its built-in helper."
+            ? "Rove will use its paired built-in helper."
+            : "StikDebug, TrollStore and a jailbreak were not found, so Rove will use its built-in helper."
         }
     }
 
@@ -158,7 +158,9 @@ final class JITCoordinator: ObservableObject {
     /// "Turn on JIT at launch": when Henge opens without JIT, ask the built-in StikJIT for it straight away, once per launch.
     /// Only when StikJIT can do it unattended -- it is available here and already paired -- so opening Henge never lands in
     /// the setup walkthrough by surprise.
+    /// On unless turned off when the app has its own VPN, because then nothing else has to open.
     static let autoEnableKey = "henge.jit.autoEnable"
+    static var autoEnable: Bool { UserDefaults.standard.object(forKey: autoEnableKey) as? Bool ?? LoopbackVPN.isBuiltIn }
     private var autoTried = false
 
     /// A Henge TrollStore installed asks TrollStore for JIT each time it opens without it (#135), unless turned off in Settings:
@@ -171,7 +173,11 @@ final class JITCoordinator: ObservableObject {
 
     func connectVPN(continueWithJIT: Bool = false, tunnels: JITTunnels = .current) {
         guard !awaitingVPN else { return }
-        guard LoopbackVPN.isInstalled else {
+        guard !LoopbackVPN.isBuiltIn else {
+            if prepared { enableBuiltIn() } else { prepareBuiltIn() }
+            return
+        }
+        guard LoopbackVPN.opensLocalDevVPN else {
             UIApplication.shared.open(LoopbackVPN.appStore)
             return
         }
@@ -189,7 +195,23 @@ final class JITCoordinator: ObservableObject {
 
     func setupClosed() {
         showSetup = false
-        if !busy, !JITBootstrap.prewarmed { tailscaleRestore = .idle }
+        if !busy, !JITBootstrap.prewarmed {
+            tailscaleRestore = .idle
+            BuiltInVPN.disconnect()
+        }
+    }
+
+    /// Connects the app's own VPN if this build has it, then finds the port the helper should use.
+    private func reachDevice(_ completion: @escaping (Result<UInt16?, Error>) -> Void) {
+        Task {
+            if LoopbackVPN.isBuiltIn {
+                let tunnels = JITTunnels.current
+                if !tunnels.loopback { tailscaleRestore.willConnect(enabled: restoreTailscaleAfterJIT, tunnels: tunnels) }
+                do { try await BuiltInVPN.connect() }
+                catch { return completion(.failure(error)) }
+            }
+            RemotePairingPortDiscovery.resolve { completion(.success($0)) }
+        }
     }
 
     private func restoreTailscaleIfNeeded() {
@@ -227,7 +249,7 @@ final class JITCoordinator: ObservableObject {
             enable()
             return
         }
-        guard !autoTried, UserDefaults.standard.bool(forKey: Self.autoEnableKey) else { return }
+        guard !autoTried, Self.autoEnable, !Autopilot.launchedByMac else { return }
         autoTried = true
         guard !JITBootstrap.ready else { return }
         guard HengeBuiltInJIT.isAvailable, hasPairing else {
@@ -237,7 +259,7 @@ final class JITCoordinator: ObservableObject {
         // Only launch automation selects the method. A manual handoff preserves Automatic.
         method = .builtIn
         let tunnels = JITTunnels.current
-        if LoopbackVPN.isInstalled, !tunnels.loopback {
+        if LoopbackVPN.opensLocalDevVPN, !tunnels.loopback {
             log("JIT at launch: \(LoopbackVPN.name) is not connected; opening it to connect")
             connectVPN(continueWithJIT: true, tunnels: tunnels)
             return
@@ -277,12 +299,12 @@ final class JITCoordinator: ObservableObject {
             if JITBootstrap.requestTrollStoreAttach() {
                 awaitTrollStore()
             } else {
-                error = "TrollStore could not be opened. Install henge-ngx through TrollStore, or choose another method."
+                error = "TrollStore could not be opened. Install Rove through TrollStore, or choose another method."
                 showSetup = true
             }
         case .jailbreak:
             // Nothing to ask: a jailbreak marks an app as debugged as it opens, if it has been told to. Say what to turn on.
-            error = "Turn on Allow JIT in Apps in Dopamine's settings, then open henge-ngx again."
+            error = "Turn on Allow JIT in Apps in Dopamine's settings, then open Rove again."
             showSetup = true
         case .builtIn:
             guard HengeBuiltInJIT.isAvailable, hasPairing else {
@@ -292,7 +314,7 @@ final class JITCoordinator: ObservableObject {
             }
             // A manual Turn On JIT can also start while Tailscale owns the VPN.
             // Only open LocalDevVPN once, even if the user cancels the switch.
-            if restoreTailscaleAfterJIT, !returnedFromVPN, LoopbackVPN.isInstalled {
+            if restoreTailscaleAfterJIT, !returnedFromVPN, LoopbackVPN.opensLocalDevVPN {
                 let tunnels = JITTunnels.current
                 if tunnels.tailscale, !tunnels.loopback {
                     connectVPN(continueWithJIT: true, tunnels: tunnels)
@@ -320,7 +342,7 @@ final class JITCoordinator: ObservableObject {
                 log("TrollStore enabled JIT")
             } else {
                 status = nil
-                error = "TrollStore did not enable JIT. In TrollStore's Settings turn on URL Scheme, and make sure henge-ngx was "
+                error = "TrollStore did not enable JIT. In TrollStore's Settings turn on URL Scheme, and make sure Rove was "
                       + "installed through TrollStore (or is signed with get-task-allow)."
                 log("TrollStore did not enable JIT within a minute")
                 showSetup = true
@@ -384,7 +406,11 @@ final class JITCoordinator: ObservableObject {
         connectionProblem = nil
         advice = nil
         if attempt == 1 { status = "Checking \(LoopbackVPN.name) and the Developer Disk Image…" }
-        RemotePairingPortDiscovery.resolve { port in
+        reachDevice { [weak self] reached in
+            guard case .success(let port) = reached else {
+                if case .failure(let failure) = reached { self?.checkFailed(failure) }
+                return
+            }
             HengeBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
                 guard let self else { return }
                 switch result {
@@ -400,19 +426,24 @@ final class JITCoordinator: ObservableObject {
                     status = response.success ? response.message : nil
                     error = response.success ? nil : helperFailure(response.message)
                 case .failure(let failure):
-                    busy = false
-                    prepared = false
-                    status = nil
-                    error = failure.localizedDescription
+                    checkFailed(failure)
                 }
             }
         }
     }
 
+    private func checkFailed(_ failure: Error) {
+        busy = false
+        prepared = false
+        status = nil
+        error = failure.localizedDescription
+        log("setup check failed: \(failure.localizedDescription)")
+    }
+
     func enableBuiltIn(attempt: Int = 1) {
         guard let pairing = builtInPairing() else { return }
         guard let script = JITBootstrap.scriptBase64 else {
-            error = "henge-ngx's JIT script is missing from this installation. Reinstall henge-ngx."
+            error = "Rove's JIT script is missing from this installation. Reinstall Rove."
             return
         }
 
@@ -421,7 +452,7 @@ final class JITCoordinator: ObservableObject {
         error = nil
         connectionProblem = nil
         advice = nil
-        if attempt == 1 { status = "Starting henge-ngx's JIT helper…" }
+        if attempt == 1 { status = "Starting Rove's JIT helper…" }
         log("enabling JIT with the built-in helper" + (attempt > 1 ? " (attempt \(attempt))" : ""))
         var readiness: Timer?
         var finished = false
@@ -432,6 +463,7 @@ final class JITCoordinator: ObservableObject {
             busy = false
             if let failure {
                 tailscaleRestore = .idle
+                BuiltInVPN.disconnect()
                 status = nil
                 error = failure
                 log("built-in JIT failed: \(failure)")
@@ -444,7 +476,11 @@ final class JITCoordinator: ObservableObject {
             }
         }
 
-        RemotePairingPortDiscovery.resolve { port in
+        reachDevice { reached in
+            guard case .success(let port) = reached else {
+                if case .failure(let failure) = reached { finish(failure.localizedDescription) }
+                return
+            }
             HengeBuiltInJIT.send(
                 .enable(targetPID: getpid(), pairingData: pairing, scriptBase64: script, rsdPort: port),
                 started: { [weak self] in
@@ -465,6 +501,8 @@ final class JITCoordinator: ObservableObject {
                             // helper's reply before letting Shortcuts replace its VPN.
                             self?.tailscaleRestore.helperFinished(detached: JITBootstrap.prewarmed && JITBootstrap.detached)
                             self?.restoreTailscaleIfNeeded()
+                            // Tailscale's shortcut replaces the VPN by itself, now or when the app is next in front.
+                            if self?.tailscaleRestore == .idle { BuiltInVPN.disconnect() }
                         } else {
                             guard let self else { return }
                             // Not finish(): a retry keeps the screen busy and the next attempt starts its own watch.
@@ -557,33 +595,22 @@ final class JITCoordinator: ObservableObject {
     }
 }
 
-/// The local VPN that Built-in StikJIT and StikDebug reach the device through, at 10.7.0.1: LocalDevVPN if it is
-/// installed, otherwise Clash Mi with the loopback profile. In December 2026 LocalDevVPN was no longer on the App Store.
+/// The local VPN that the JIT helper reaches the device through, at 10.7.0.1: the app's own when this build has it,
+/// otherwise LocalDevVPN, a separate app. In December 2026 LocalDevVPN was no longer on the App Store.
 enum LoopbackVPN {
-    private static var hasLocalDevVPN: Bool { UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!) }
-    private static var hasClashMi: Bool { UIApplication.shared.canOpenURL(URL(string: "clashmi://")!) }
+    static var isBuiltIn: Bool { BuiltInVPN.isAvailable }
+    /// JIT needs LocalDevVPN, and it is here to be opened.
+    static var opensLocalDevVPN: Bool { !isBuiltIn && isLocalDevVPNInstalled }
+    static var name: String { isBuiltIn ? "the local VPN" : "LocalDevVPN" }
 
-    static var isInstalled: Bool { hasLocalDevVPN || hasClashMi }
-    static var isClashMi: Bool { !hasLocalDevVPN }
-    static var name: String { isClashMi ? "Clash Mi" : "LocalDevVPN" }
+    static let appStore = URL(string: "https://apps.apple.com/us/app/localdevvpn/id6755608044")!
+    /// Connects LocalDevVPN, which then returns to Henge (`scheme`).
+    static let connect = URL(string: "localdevvpn://enable?scheme=henge")!
+    private static var isLocalDevVPNInstalled: Bool { UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!) }
 
-    static let appStore = URL(string: "https://apps.apple.com/app/clash-mi/id6744321968")!
-    /// Adds docs/loopback.yaml to Clash Mi, which asks before saving it.
-    static let addProfile: URL = {
-        var url = URLComponents(string: "clashmi://install-config")!
-        url.queryItems = [
-            URLQueryItem(name: "url", value: "https://raw.githubusercontent.com/thecmdrunner/henge-ngx/rove/docs/loopback.yaml"),
-            URLQueryItem(name: "name", value: "Rove")
-        ]
-        return url.url!
-    }()
-
-    /// Connects the VPN. LocalDevVPN then returns to Henge (`scheme`); from Clash Mi the user switches back.
-    static var connect: URL {
-        URL(string: isClashMi ? "clashmi://connect" : "localdevvpn://enable?scheme=henge")!
+    static var actionTitle: String {
+        isBuiltIn ? "Try again" : isLocalDevVPNInstalled ? "Connect LocalDevVPN" : "Get LocalDevVPN"
     }
-
-    static var actionTitle: String { "\(isInstalled ? "Connect" : "Get") \(name)" }
 }
 
 /// The device advertises RemotePairing on a port it picks at boot, while

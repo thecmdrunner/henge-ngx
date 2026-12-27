@@ -25,6 +25,8 @@ import UIKit
 ///   exit               quit Henge
 ///   omarchy            install Omarchy from Documents/Henge-Omarchy-ARM.zip if needed, then start it once JIT is on
 ///   omarchy-set MEM CPUS   Omarchy's memory (GB) and CPUs for its next start
+///   omarchy-backup     copy Omarchy, shut down, into Documents/Backup without the disk's empty space
+///   omarchy-restore    install Omarchy from Documents/Backup, unless it is installed already
 ///   unattended         Omarchy goes on under system alerts, which otherwise pause it until somebody answers
 ///   chord CODE CODE…   Linux key codes held together (125 is Super, 42 Shift, 57 Space, 28 Return)
 ///   at X Y             the Linux pointer to a fraction of the screen (0 to 1); tap: a click where it is
@@ -38,9 +40,12 @@ enum Autopilot {
     /// Set by the unattended command, before Omarchy starts.
     @MainActor private(set) static var unattended = false
 
+    /// Launched from a Mac, which attaches the debugger itself.
+    static let launchedByMac = ProcessInfo.processInfo.environment["HENGE_AUTOPILOT"] != nil
+
     /// Launched for testing: by environment, or by a one-time file (used up here).
     static let enabled: Bool = {
-        if ProcessInfo.processInfo.environment["HENGE_AUTOPILOT"] != nil { return true }
+        if launchedByMac { return true }
         let once = docs.appendingPathComponent("henge-autopilot-once.txt"), plan = docs.appendingPathComponent("henge-autopilot.txt")
         guard FileManager.default.fileExists(atPath: once.path) else { return false }
         try? FileManager.default.removeItem(at: plan)
@@ -128,6 +133,16 @@ enum Autopilot {
             guard v.count == 2 else { HengeLog.log("autopilot", "omarchy-set wants MEM CPUS"); return }
             UserDefaults.standard.set(v[0], forKey: OmarchyResources.memoryKey)
             UserDefaults.standard.set(v[1], forKey: OmarchyResources.cpuKey)
+        case "omarchy-backup", "omarchy-restore":
+            guard let installer = OmarchyInstaller.bundled else { HengeLog.log("autopilot", "this build has no Omarchy"); return }
+            let backup = docs.appendingPathComponent("Backup", isDirectory: true), restoring = parts[0] == "omarchy-restore"
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try restoring ? installer.restore(from: backup) : installer.backUp(to: backup) }
+            }.value
+            switch result {
+            case .success: HengeLog.log("autopilot", "\(parts[0]) done")
+            case .failure(let error): HengeLog.log("autopilot", "\(parts[0]) failed: \(error.localizedDescription)")
+            }
         case "chord":
             let codes = arg.split(separator: " ").compactMap { UInt16($0) }
             for code in codes { henge_vm_key(code, 1); try? await Task.sleep(nanoseconds: 40_000_000) }

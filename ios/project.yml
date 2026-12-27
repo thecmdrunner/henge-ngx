@@ -1,4 +1,8 @@
 name: Henge
+# The app's own local VPN for on-device JIT. Apple allows it only with a paid developer account: HENGE_TUNNEL=YES xcodegen generate
+include:
+  - path: tunnel.yml
+    enable: ${HENGE_TUNNEL}
 options:
   bundleIdPrefix: com.henge
   deploymentTarget:
@@ -31,6 +35,7 @@ targets:
           - "Info.plist"
           - "Henge.entitlements"
           - "Henge.personal.entitlements"
+          - "Henge.tunnel.entitlements"
           - "MacApps.swift"
           - "MacScreen.swift"
           - "Native/henge-tl.c"

@@ -4,7 +4,7 @@ import Foundation
 
 /// A snapshot of the two tunnels used during JIT setup. Keep no addresses.
 struct JITTunnels: Equatable {
-    /// LocalDevVPN, or Clash Mi with the loopback profile.
+    /// The app's own local VPN, or LocalDevVPN.
     var loopback = false
     var tailscale = false
 
@@ -25,11 +25,11 @@ struct JITTunnels: Equatable {
         guard flags & UInt32(IFF_UP) != 0, interface.hasPrefix("utun") else { return }
         switch Int32(address.pointee.sa_family) {
         case AF_INET:
-            // LocalDevVPN assigns 10.7.1.1 and routes 10.7.0.0/16 to this device. Clash Mi assigns 172.19.0.1.
+            // Both assign 10.7.1.1.
             let ip = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
                 UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
             }
-            if ip >> 16 == 0x0a07 || ip == 0xac130001 { loopback = true }
+            if ip >> 16 == 0x0a07 { loopback = true }
         case AF_INET6:
             // Tailscale assigns fd7a:115c:a1e0::/48 even on IPv4-only networks.
             // Its IPv4 range (100.64.0.0/10) is also used by other VPNs.

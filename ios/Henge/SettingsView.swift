@@ -19,7 +19,7 @@ struct TailscaleSettings: View {
         Toggle("Reconnect Tailscale after JIT", isOn: $enabled)
         if enabled {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Built-in StikJIT reconnects Tailscale only if it was connected before henge-ngx opened the local VPN.")
+                Text("Built-in StikJIT reconnects Tailscale only if it was connected before Rove opened the local VPN.")
                 Text("In Shortcuts, create a shortcut named “\(TailscaleRestore.shortcutName)” with the Connect action from Tailscale. Shortcuts opens briefly and returns here.")
             }
             .font(.footnote)
@@ -33,7 +33,7 @@ struct SettingsView: View {
     private enum Page: Hashable { case keyboard }
 
     @ObservedObject private var jit = JITCoordinator.shared
-    @AppStorage(JITCoordinator.autoEnableKey) private var jitAtLaunch = false
+    @AppStorage(JITCoordinator.autoEnableKey) private var jitAtLaunch = LoopbackVPN.isBuiltIn
     @AppStorage(HardwareMouse.speedKey) private var mouseSpeed = 1.0
     @AppStorage(HardwareMouse.reverseKey) private var reverseScrolling = false
     @AppStorage(HardwareMouse.scrollSpeedKey) private var scrollSpeed = 0.3
@@ -93,9 +93,9 @@ struct SettingsView: View {
                     Text(jit.method == .automatic ? jit.automaticDescription : "henge-ngx uses \(jit.method.title).")
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Set up JIT") { jit.showSetup = true }
-                    Toggle("Turn on JIT when henge-ngx opens", isOn: $jitAtLaunch)
+                    Toggle("Turn on JIT when Rove opens", isOn: $jitAtLaunch)
                     if jitAtLaunch {
-                        Text(LoopbackVPN.isClashMi ? "henge-ngx opens Clash Mi first when it is off. Come back once it is connected."
+                        Text(LoopbackVPN.isBuiltIn ? "Rove's local VPN is on only while JIT is being turned on."
                              : "henge-ngx connects LocalDevVPN first when it is off, and comes back.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -175,7 +175,7 @@ struct SettingsView: View {
                         Text("1 GB").tag(1024)
                         Text("1.5 GB").tag(1536)
                     }
-                    Text("A bigger code cache empties less often, but takes more memory (about 1.75 times its size) and leaves less for the Mac. 512 MB is the default: emptying it takes a few milliseconds. To apply a change, close henge-ngx in the app switcher and open it again. If JIT stops turning on with a bigger one, go back to 512 MB.")
+                    Text("A bigger code cache empties less often, but takes more memory (about 1.75 times its size) and leaves less for the Mac. 512 MB is the default: emptying it takes a few milliseconds. To apply a change, close Rove in the app switcher and open it again. If JIT stops turning on with a bigger one, go back to 512 MB.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Text("macOS draws a frame for every refresh: 30 Hz leaves the most of the emulated CPU to apps, at the cost of choppier animation; 60 Hz is smoother. Faster disk writes order them without waiting for a full sync; a sudden power loss could lose the last ones. Quicker wake keeps an idle CPU watching for work for 50 µs, at some battery cost. Grouped memory accesses check a page once for several accesses next to each other, at the cost of a little more code. Superblocks let translated code run past conditional branches. Hot loops keep frequently used values in registers between iterations. Changes apply the next time a Mac starts.")
                         .font(.footnote).foregroundStyle(.secondary)

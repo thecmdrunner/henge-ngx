@@ -177,7 +177,34 @@ import Foundation
             let data = try Data(contentsOf: support.appendingPathComponent(path))
             precondition(data == Data(path.utf8))
         }
+        try testMove(installer, index: bundle.appendingPathComponent("Omarchy/installer.json"), scratch: support)
         print("Omarchy discovery, legacy ZIP rejection and preservation of old disks and downloads passed")
+    }
+
+    /// A backup moves Linux to another install, whole or not at all, and never over a Linux that is there.
+    static func testMove(_ old: OmarchyInstaller, index: URL, scratch: URL) throws {
+        let fm = FileManager.default
+        let backup = scratch.appendingPathComponent("Backup", isDirectory: true)
+        let packed = backup.appendingPathComponent("disk.hvsparse")
+        let new = try OmarchyInstaller(support: scratch.appendingPathComponent("new", isDirectory: true), index: index)
+        func fails(_ work: () throws -> Void) -> Bool {
+            do { try work(); return false } catch { return true }
+        }
+        precondition(fails { try new.backUp(to: backup) } && !fm.fileExists(atPath: backup.path), "nothing to back up")
+        try old.backUp(to: backup)
+        let whole = try Data(contentsOf: packed)
+        precondition(whole.count < 64 << 20, "the empty space stays out")
+        var torn = whole
+        torn[torn.count / 2] ^= 1
+        try torn.write(to: packed)
+        precondition(fails { try new.restore(from: backup) } && !new.hasDisk, "a damaged backup installs nothing")
+        try whole.write(to: packed)
+        try new.restore(from: backup)
+        precondition(new.installed && fm.contentsEqual(atPath: new.disk.path, andPath: old.disk.path))
+        for (a, b) in [(old.kernel, new.kernel), (old.tree, new.tree)] {
+            precondition(fm.contentsEqual(atPath: a.path, andPath: b.path))
+        }
+        precondition(fails { try old.restore(from: backup) } && old.installed, "an installed Linux is kept")
     }
 
     /// Drive the same delegate callbacks without a network. An incomplete

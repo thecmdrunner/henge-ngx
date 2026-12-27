@@ -252,4 +252,43 @@ struct OmarchyInstaller: Sendable {
         }
         try? fm.removeItem(at: workspace)
     }
+
+    // MARK: Moving Linux to another install
+
+    /// Copies Linux into `backup`: the disk without its empty space, and the two startup files. Linux must be shut down;
+    /// a disk that changes while it is copied fails instead of leaving a torn copy.
+    func backUp(to backup: URL) throws {
+        let fm = FileManager.default
+        guard installed else { throw Failure("Linux is not installed.") }
+        try fm.createDirectory(at: backup, withIntermediateDirectories: true)
+        guard hv_sparse_pack(disk.path, backup.appendingPathComponent(Self.packedDisk).path) == 0 else {
+            throw Failure("Rove couldn’t copy the disk. Shut Linux down and check free space.")
+        }
+        for file in [kernel, tree] {
+            try Data(contentsOf: file).write(to: backup.appendingPathComponent(file.lastPathComponent), options: .atomic)
+        }
+    }
+
+    /// Installs Linux from a backup. It never replaces a Linux that is already here.
+    func restore(from backup: URL) throws {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: directory.path) else { throw Failure("Linux is already installed. Rove has kept it unchanged.") }
+        var stage = workspace.appendingPathComponent("Machine", isDirectory: true)
+        try? fm.removeItem(at: stage)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try stage.setResourceValues(attributes)
+        defer { try? fm.removeItem(at: stage) }
+        guard hv_sparse_unpack(backup.appendingPathComponent(Self.packedDisk).path,
+                               stage.appendingPathComponent(disk.lastPathComponent).path, nil, nil) == 0 else {
+            throw Failure("Rove couldn’t read the backup. Copy it again and check free space.")
+        }
+        for file in [kernel, tree] {
+            try fm.copyItem(at: backup.appendingPathComponent(file.lastPathComponent), to: stage.appendingPathComponent(file.lastPathComponent))
+        }
+        try fm.moveItem(at: stage, to: directory)
+    }
+
+    private static let packedDisk = "disk.hvsparse"
 }

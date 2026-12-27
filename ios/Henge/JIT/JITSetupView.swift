@@ -18,6 +18,8 @@ struct JITSetupFlow: View {
     @Environment(\.dismiss) private var dismiss
 
     private var device: String { OnDevicePairing.deviceKind }
+    /// The app connects its own VPN by itself; LocalDevVPN needs a step.
+    private var afterPairing: Step { LoopbackVPN.isBuiltIn ? .enable : .connect }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -86,16 +88,16 @@ struct JITSetupFlow: View {
                     done: jit.method == .stikDebug) { path.append(.stikDebug) }
                 way("Use TrollStore", symbol: "sparkles",
                     detail: JITBootstrap.isTrollStoreInstalled ? "TrollStore is installed."
-                        : "For a henge-ngx installed through TrollStore.",
+                        : "For a Rove installed through TrollStore.",
                     done: jit.method == .trollStore) { path.append(.trollStore) }
                 way("Use a jailbreak", symbol: "lock.open",
-                    detail: JITBootstrap.debuggedAtLaunch ? "JIT was already on when henge-ngx opened."
+                    detail: JITBootstrap.debuggedAtLaunch ? "JIT was already on when Rove opened."
                         : JITBootstrap.isJailbroken ? "A jailbreak was found. Turn on Allow JIT in Apps."
                         : "Dopamine can give every app JIT with one setting.",
                     done: jit.method == .jailbreak || JITBootstrap.debuggedAtLaunch) { path.append(.jailbreak) }
             }
             if jit.hasPairing && HengeBuiltInJIT.isAvailable {
-                Button { path.append(.connect) } label: {
+                Button { path.append(afterPairing) } label: {
                     Label("Continue with the current pairing", systemImage: "arrow.right")
                         .font(.system(size: 14, weight: .semibold))
                 }
@@ -146,7 +148,7 @@ struct JITSetupFlow: View {
 
     private var pairOnDevice: some View {
         page(symbol: "iphone.radiowaves.left.and.right", title: "Pair on this \(device)",
-             subtitle: "henge-ngx pretends to be a computer on your Wi-Fi, and your \(device) pairs with it "
+             subtitle: "Rove pretends to be a computer on your Wi-Fi, and your \(device) pairs with it "
                      + "the way it would with a Mac.") {
             VStack(alignment: .leading, spacing: 14) {
                 point(1, "Turn on Wi-Fi, tap **Start pairing** below and allow Local Network access.",
@@ -154,10 +156,10 @@ struct JITSetupFlow: View {
                 point(2, "Open **Settings › Privacy & Security › Developer Mode**, scroll down and tap "
                        + "**Pair with \(OnDevicePairing.hostName)**.",
                       done: pairing.isShowingPin || pairedOnDevice)
-                point(3, "Enter the code henge-ngx shows. It also appears in a banner and a notification, "
+                point(3, "Enter the code Rove shows. It also appears in a banner and a notification, "
                        + "so you don't have to switch back.",
                       done: pairedOnDevice)
-                point(4, "Come back to henge-ngx.", done: pairedOnDevice)
+                point(4, "Come back to Rove.", done: pairedOnDevice)
             }
             .padding(16).hengeCard()
             pairingStatus
@@ -173,7 +175,7 @@ struct JITSetupFlow: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.textDim)
             case .paired:
-                Button("Continue") { path.append(.connect) }
+                Button("Continue") { path.append(afterPairing) }
                     .buttonStyle(PrimaryButtonStyle())
             }
         }
@@ -225,7 +227,7 @@ struct JITSetupFlow: View {
 
     private var importFile: some View {
         page(symbol: "doc.badge.plus", title: "Use a pairing file",
-             subtitle: "A pairing file made on a computer lets henge-ngx talk to this \(device) the same way.") {
+             subtitle: "A pairing file made on a computer lets Rove talk to this \(device) the same way.") {
             VStack(alignment: .leading, spacing: 14) {
                 point(1, "On a computer, make this \(device)'s pairing file with the "
                        + "[StikDebug pairing-file guide](https://github.com/StikDebug/StikDebug-Guide/blob/main/pairing_file.md).",
@@ -235,13 +237,13 @@ struct JITSetupFlow: View {
                 point(3, "Tap **Choose pairing file** and pick it.", done: jit.pairingSource == .imported)
             }
             .padding(16).hengeCard()
-            Label("The pairing file stays in henge-ngx's Documents folder and is only sent to henge-ngx's own helper.",
+            Label("The pairing file stays in Rove's Documents folder and is only sent to Rove's own helper.",
                   systemImage: "lock.fill")
                 .font(.system(size: 13)).foregroundStyle(Theme.textDim)
             if let error = jit.error { outcome(error, ok: false) }
         } actions: {
             if jit.pairingSource == .imported {
-                Button("Continue") { path.append(.connect) }.buttonStyle(PrimaryButtonStyle())
+                Button("Continue") { path.append(afterPairing) }.buttonStyle(PrimaryButtonStyle())
                 Button("Choose another file") { importing = true }
                     .font(.system(size: 15, weight: .medium))
             } else {
@@ -255,19 +257,10 @@ struct JITSetupFlow: View {
 
     private var connect: some View {
         page(symbol: "network.badge.shield.half.filled", title: "Connect \(LoopbackVPN.name)",
-             subtitle: "henge-ngx's helper reaches this \(device)'s debugging service through a local VPN on the \(device).") {
+             subtitle: "Rove's helper reaches this \(device)'s debugging service through a local VPN on the \(device).") {
             VStack(alignment: .leading, spacing: 14) {
-                if LoopbackVPN.isClashMi {
-                    point(1, "Install [Clash Mi](\(LoopbackVPN.appStore.absoluteString)) from the App Store and open it once.",
-                          done: LoopbackVPN.isInstalled)
-                    point(2, "[Add the Rove profile](\(LoopbackVPN.addProfile.absoluteString)) to Clash Mi, save it and select it. "
-                           + "It sends traffic straight out, with no server in between.")
-                    point(3, "Tap **Connect Clash Mi**, allow the VPN, then come back to henge-ngx.")
-                    point(4, "Leave it connected whenever you turn JIT on. You can turn it off afterwards.")
-                } else {
-                    point(1, "Tap **Connect LocalDevVPN**. It switches the VPN on and comes straight back to henge-ngx.")
-                    point(2, "Leave it connected whenever you turn JIT on.")
-                }
+                point(1, "Tap **Connect LocalDevVPN**. It switches the VPN on and comes straight back to Rove.")
+                point(2, "Leave it connected whenever you turn JIT on.")
             }
             .padding(16).hengeCard()
         } actions: {
@@ -287,9 +280,10 @@ struct JITSetupFlow: View {
              subtitle: "The first check downloads and mounts Apple's Developer Disk Image, "
                      + "which can take a minute.") {
             VStack(alignment: .leading, spacing: 14) {
-                point(1, "Tap **Check setup**. henge-ngx checks \(LoopbackVPN.name) and prepares the Developer Disk Image.",
+                point(1, "Tap **Check setup**. Rove connects \(LoopbackVPN.name) and prepares the Developer Disk Image."
+                       + (LoopbackVPN.isBuiltIn ? " The first time, your \(device) asks to allow the VPN. It carries nothing outside this \(device)." : ""),
                       done: jit.prepared || attached)
-                point(2, "Tap **Enable JIT**. henge-ngx's helper attaches and a Mac can start.", done: attached)
+                point(2, "Tap **Enable JIT**. Rove's helper attaches, and Linux can start.", done: attached)
             }
             .padding(16).hengeCard()
 
@@ -301,7 +295,7 @@ struct JITSetupFlow: View {
                 }
                 .padding(16).hengeCard(high: true)
             } else if attached {
-                outcome("JIT is on. a Mac can start.", ok: true)
+                outcome("JIT is on. Linux can start.", ok: true)
             } else if let error = jit.error {
                 VStack(alignment: .leading, spacing: 10) {
                     outcome(error, ok: false)
@@ -345,14 +339,14 @@ struct JITSetupFlow: View {
 
     private var stikDebug: some View {
         page(symbol: "ant", title: "Use StikDebug",
-             subtitle: "StikDebug is a separate app that attaches to henge-ngx. henge-ngx sends it the JIT script "
-                     + "itself, so nothing needs configuring for henge-ngx inside StikDebug.") {
+             subtitle: "StikDebug is a separate app that attaches to Rove. Rove sends it the JIT script "
+                     + "itself, so nothing needs configuring for Rove inside StikDebug.") {
             VStack(alignment: .leading, spacing: 14) {
                 point(1, "Install [StikDebug](https://github.com/StikDebug/StikDebug/releases/latest).",
                       done: JITBootstrap.isStikDebugInstalled)
                 point(2, "Import this \(device)'s pairing file into StikDebug.")
-                point(3, "Install and connect [\(LoopbackVPN.name)](\(LoopbackVPN.appStore.absoluteString)).")
-                point(4, "Whenever you start a Mac, henge-ngx opens StikDebug, which attaches and comes back.")
+                point(3, "Install and connect [LocalDevVPN](\(LoopbackVPN.appStore.absoluteString)).")
+                point(4, "Whenever you start a Mac, Rove opens StikDebug, which attaches and comes back.")
             }
             .padding(16).hengeCard()
         } actions: {
@@ -376,7 +370,7 @@ struct JITSetupFlow: View {
                        + "entitlements TrollStore keeps, so the same file works there and in a sideloader.",
                       done: JITBootstrap.isInstalledWithTrollStore)
                 point(2, "In TrollStore's Settings, turn on URL Scheme. TrollStore ignores enable-jit requests without it.")
-                point(3, "Whenever a Mac starts, henge-ngx asks TrollStore to enable JIT. TrollStore opens henge-ngx, "
+                point(3, "Whenever a Mac starts, Rove asks TrollStore to enable JIT. TrollStore opens Rove, "
                        + "attaches to it for a moment and lets go, which leaves it allowed to run code it wrote.")
             }
             .padding(16).hengeCard()
@@ -400,16 +394,16 @@ struct JITSetupFlow: View {
     private var jailbreak: some View {
         page(symbol: "lock.open", title: "Use a jailbreak",
              subtitle: "On a device jailbroken with Dopamine, JIT is a setting: the jailbreak marks every app as "
-                     + "debugged when it opens, and a debugged app may run code it wrote. henge-ngx needs nothing else.") {
+                     + "debugged when it opens, and a debugged app may run code it wrote. Rove needs nothing else.") {
             VStack(alignment: .leading, spacing: 14) {
                 point(1, "Open Dopamine and go to its Settings.", done: JITBootstrap.isJailbroken)
                 point(2, "Turn on Allow JIT in Apps.")
-                point(3, "Close henge-ngx completely and open it again. The setting applies to apps as they start.",
+                point(3, "Close Rove completely and open it again. The setting applies to apps as they start.",
                       done: JITBootstrap.debuggedAtLaunch)
             }
             .padding(16).hengeCard()
             if JITBootstrap.debuggedAtLaunch {
-                Label("henge-ngx was marked as debugged when it opened, so JIT is on.", systemImage: "checkmark.circle.fill")
+                Label("Rove was marked as debugged when it opened, so JIT is on.", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 13)).foregroundStyle(.green)
             } else if !JITBootstrap.isJailbroken {
                 Label("No jailbreak was found on this \(device).", systemImage: "info.circle")

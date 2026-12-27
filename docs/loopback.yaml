@@ -1,9 +1,0 @@
-# Clash Mi profile for turning on JIT without a computer. 10.7.0.1 leads back to this device, which is how the
-# JIT helper reaches its debugging service. Everything else goes straight out: there is no proxy server.
-mode: rule
-tun:
-  enable: true
-  loopback-address:
-    - 10.7.0.1
-rules:
-  - MATCH,DIRECT
