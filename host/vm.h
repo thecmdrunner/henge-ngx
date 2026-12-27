@@ -55,6 +55,7 @@ extern void (*hv_prof_register)(void); /* debugging: each thread that will run g
 void hv_vm_set_display_layer(void *layer);
 void hv_vm_set_arch_layer(void *layer);
 int hv_vm_arch_metal(void);
+int hv_vm_arch_painted(void);
 uint64_t hv_vm_gpu_frames(void);
 /* Whether the Mac has turned its display off (after some idle minutes; input from here turns it on again). */
 int hv_vm_display_off(void);

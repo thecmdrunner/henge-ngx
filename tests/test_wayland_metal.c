@@ -137,7 +137,7 @@ int main(void) {
     hv_wayland_write(gpu, 0, submit, 4);
     memset(packet, 0, sizeof(*packet) + sizeof colors); /* immediately reusable */
     hv_wayland_drain(gpu);
-    assert(hv_wayland_active(gpu));
+    assert(hv_wayland_active(gpu) && hv_wayland_painted(gpu));
     assert(!hv_wayland_snapshot(gpu, (uint8_t *)frame, bytes, NULL, NULL));
     check(frame[0], 0xff000080);
     check(frame[1], 0xff00ff00);
@@ -189,7 +189,18 @@ int main(void) {
     test_modes(gpu, packet);
     hv_wayland_write(gpu, 4, 1, 4);
     hv_wayland_drain(gpu);
-    assert(!hv_wayland_active(gpu));
+    assert(!hv_wayland_active(gpu) && !hv_wayland_painted(gpu));
+    /* A black screen with a pointer on it is not a desktop yet. */
+    memset(packet, 0, sizeof *packet);
+    packet->count = 1; /* on the cleared, 2048x640 screen test_modes leaves */
+    packet->draws[0] = (struct hm_draw){100, 0, 64, 64, 0, HM_SOLID, 0xffffffff, 255};
+    hv_wayland_write(gpu, 0, HM_PRESENT | sizeof(*packet), 4);
+    hv_wayland_drain(gpu);
+    assert(hv_wayland_active(gpu) && !hv_wayland_painted(gpu));
+    packet->draws[0] = (struct hm_draw){0, 0, 2048, 640, 0, HM_SOLID, 0xff203040, 255};
+    hv_wayland_write(gpu, 0, HM_PRESENT | sizeof(*packet), 4);
+    hv_wayland_drain(gpu);
+    assert(hv_wayland_painted(gpu));
     hv_wayland_destroy(gpu);
     free(packet);
     free(frame);

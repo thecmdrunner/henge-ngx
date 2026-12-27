@@ -13,6 +13,7 @@ void hv_wayland_destroy(HvWayland *display);
 uint64_t hv_wayland_read(void *opaque, uint64_t off, unsigned size);
 void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size);
 int hv_wayland_active(HvWayland *display);
+int hv_wayland_painted(HvWayland *display); /* more than a black screen */
 void hv_wayland_set_layer(HvWayland *display, void *layer);
 /* Call under the same device lock as the MMIO callbacks. */
 void hv_wayland_set_resize_irq(HvWayland *display, void (*irq)(void *, int), void *context);

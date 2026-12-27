@@ -842,6 +842,7 @@ void henge_vm_set_display_layer(void *layer) {
 }
 void henge_vm_set_arch_layer(void *layer) { hv_vm_set_arch_layer(layer); }
 int henge_vm_arch_metal(void) { return hv_vm_arch_metal(); }
+int henge_vm_arch_painted(void) { return hv_vm_arch_painted(); }
 uint32_t henge_vm_display_hz(void) {
     if (!lock_running()) return 0;
     uint32_t hz = hv_pvg_lite_display_hz(hv_vm_board()->pvg);

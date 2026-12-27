@@ -50,7 +50,7 @@ enum { MAX_SURFACES = 48 };
     uint32_t cached[HM_SLOTS]; /* lengths of the most recently queued uploads */
     dispatch_queue_t work;
     dispatch_semaphore_t slots;
-    _Atomic bool active, failed, closing, acceptsSurfaces;
+    _Atomic bool active, painted, failed, closing, acceptsSurfaces;
     id<MTLTexture> images[MAX_SURFACES];
     uint32_t tokens[MAX_SURFACES], sequence, readback;
     uint32_t viewport, mode, capturedRows;
@@ -105,6 +105,21 @@ enum { MAX_SURFACES = 48 };
     return self;
 }
 
+/* The compositor's first frames are black with a pointer on them. The desktop
+   counts as painted once most of a coarse grid of pixels has a colour. */
+static bool has_picture(id<MTLTexture> texture) {
+    enum { GRID = 8 };
+    int lit = 0;
+    for (int i = 0; i < GRID * GRID; i++) {
+        uint32_t pixel = 0;
+        NSUInteger x = (2 * (i % GRID) + 1) * texture.width / (2 * GRID);
+        NSUInteger y = (2 * (i / GRID) + 1) * texture.height / (2 * GRID);
+        [texture getBytes:&pixel bytesPerRow:4 * texture.width fromRegion:MTLRegionMake2D(x, y, 1, 1) mipmapLevel:0];
+        lit += (pixel & 0xffffff) != 0;
+    }
+    return lit > GRID * GRID / 2;
+}
+
 - (void)present:(id<MTLCommandBuffer>)cb {
     CAMetalLayer *target = self.layer;
     if (!target || closing) return;
@@ -156,7 +171,9 @@ enum { MAX_SURFACES = 48 };
         active = true;
         [self present:cb];
     }
+    id<MTLTexture> shown = present && initialized && !painted ? desktop : nil;
     [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+        if (shown && has_picture(shown)) self->painted = true;
         if (buffer.status == MTLCommandBufferStatusError) {
             fprintf(stderr, "henge: Wayland Metal error: %s\n", buffer.error.localizedDescription.UTF8String);
             self->failed = true;
@@ -322,7 +339,7 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
         d->capturedRows = 0;
         if (d->resizeIRQ) d->resizeIRQ(d->irqContext, 0);
         memset(d->cached, 0, sizeof d->cached);
-        dispatch_async(d->work, ^{ d->active = false; d->initialized = NO; });
+        dispatch_async(d->work, ^{ d->active = d->painted = false; d->initialized = NO; });
         return;
     }
     if (d->failed || (off & 3)) return;
@@ -395,6 +412,10 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
 int hv_wayland_active(HvWayland *display) {
     HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
     return d && d->active && !d->failed;
+}
+
+int hv_wayland_painted(HvWayland *display) {
+    return hv_wayland_active(display) && ((__bridge HengeWaylandDisplay *)display)->painted;
 }
 
 void hv_wayland_set_layer(HvWayland *display, void *layer) {

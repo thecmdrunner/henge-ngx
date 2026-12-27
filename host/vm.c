@@ -436,6 +436,13 @@ int hv_vm_arch_metal(void) {
     return active;
 }
 
+int hv_vm_arch_painted(void) {
+    os_unfair_lock_lock(&display_lock);
+    int painted = hv_wayland_painted(display_wayland);
+    os_unfair_lock_unlock(&display_lock);
+    return painted;
+}
+
 uint64_t hv_vm_gpu_frames(void) {
     HvPvgLite *pvg = atomic_load_explicit(&display_pvg, memory_order_acquire);
     return pvg ? hv_pvg_lite_gpu_frames(pvg) : 0;

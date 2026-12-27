@@ -455,8 +455,14 @@ private struct OmarchyScreen: View {
             HardwareMouse.shared.focusArch(active: true, capture: true)
         }
         .task(id: metal) {
-            // The panel and wallpaper follow the first frame.
-            guard metal, (try? await Task.sleep(for: .seconds(1.2))) != nil else { return }
+            // The first frames are black. Wait for the wallpaper, but not for
+            // ever: someone may have chosen a black one.
+            guard metal else { return }
+            let limit = ContinuousClock.now + .seconds(8)
+            while henge_vm_arch_painted() == 0, .now < limit {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+            }
+            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
             desktopAppeared()
         }
         .task {

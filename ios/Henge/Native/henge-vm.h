@@ -215,6 +215,7 @@ void henge_vm_set_display_layer(void *layer);
    over to another virtual machine. */
 void henge_vm_set_arch_layer(void *layer);
 int henge_vm_arch_metal(void);
+int henge_vm_arch_painted(void);
 /* Wayland logical size and integer output scale (1 or 2). */
 void henge_vm_arch_resize(uint32_t width, uint32_t height, uint32_t scale);
 int henge_vm_arch_controls(int hidden);
