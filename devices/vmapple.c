@@ -270,6 +270,8 @@ static uint64_t timer_tick(HvMachine *m, HvCpu *cpu) {
     return hv_timer_update(((HvVmapple *)m->tick_opaque)->gic, cpu);
 }
 
+static void linux_hurry(void *context) { hv_qos_input(((HvVmapple *)context)->m); }
+
 static void linux_resize_irq(void *context, int level) {
     HvVmapple *b = context;
     hv_gicv3_set_irq(b->gic, 32 + HV_LINUX_DISPLAY_SPI, level);
@@ -342,6 +344,7 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
         m->idle_poll_ms = 250;
         b->wayland = hv_wayland_create(b->ram + HV_LINUX_UPLOAD_OFFSET);
         hv_wayland_set_resize_irq(b->wayland, linux_resize_irq, b);
+        hv_wayland_set_hurry(b->wayland, linux_hurry, b);
         if (hv_machine_add_mmio(m, VMAPPLE_GFX, 0x4000, b->wayland, hv_wayland_read, hv_wayland_write,
                                 "wayland-metal") != 0) return -1;
         b->arch_video = hv_arch_video_create(b->ram + HV_LINUX_VIDEO_OFFSET);

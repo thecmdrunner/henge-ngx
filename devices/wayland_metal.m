@@ -108,12 +108,13 @@ enum { LED = 32 };
     uint32_t viewport, mode, capturedRows, surfaceRow;
     void (*resizeIRQ)(void *, int);
     void *irqContext;
+    void (*hurry)(void *);
+    void *hurryContext;
     os_unfair_lock irqLock;
     BOOL resized, armed, refreshed; /* under irqLock */
     uint32_t period; /* nanoseconds between refreshes */
     double refreshedAt; /* under irqLock */
     unsigned skipped; /* refreshes since a request, while frames wait for the screen */
-    double satOut; /* when a refresh last passed for that reason */
     _Atomic int drawing, showing; /* frames the guest sent, and frames on their way to the screen */
     _Atomic double input; /* when a finger or pointer last moved */
     _Atomic double slowUntil; /* frames too heavy for 120 Hz */
@@ -539,12 +540,11 @@ static int refresh(HengeWaylandDisplay *d, double period, double when) {
     os_unfair_lock_lock(&d->irqLock);
     int waiting = d->armed ? LATE_FRAME : NO_FRAME;
     /* A frame takes 17 ms to reach the screen, one refresh at 60 Hz and two
-       at 120. More in line would stay in line, and lag behind the finger, for
-       as long as it moves. Sit one out. After a pause iPadOS can take one
-       refresh more by itself, which nothing here shortens: try once a second. */
-    int line = d->drawing + d->showing, most = period < 0.012 ? 3 : 2;
-    bool behind = line > most || (line == most && when - d->satOut > 1);
-    if (waiting && behind) d->satOut = when;
+       at 120, or three after a late one. More in line would stay in line, and
+       lag behind the finger for as long as it moves: sit one out. With nobody
+       to notice the lag, a longer line hides late frames instead. */
+    int most = (period < 0.012 ? 3 : 1) + (when - d->input < 1 ? 0 : 2);
+    bool behind = d->drawing + d->showing > most;
     if (waiting && (!behind || ++d->skipped > 3)) {
         waiting = FRAME;
         d->skipped = 0;
@@ -658,6 +658,8 @@ static int refresh(HengeWaylandDisplay *d, double period, double when) {
 #endif
     int waiting = refresh(d, step, when);
     if (waiting) used = now;
+    /* Untouched, the guest soon runs on slow CPUs, where frames miss a 120 Hz refresh. */
+    if (waiting && rate > 60 && d->hurry) d->hurry(d->hurryContext);
     [self count:waiting == FRAME at:now slow:now < d->slowUntil];
     if (now - used < 0.1) { [self setRate:[self wanted]]; return; }
     [self setRate:0];
@@ -787,6 +789,13 @@ void hv_wayland_set_resize_irq(HvWayland *display, void (*irq)(void *, int), voi
     if (!d) return;
     d->resizeIRQ = irq;
     d->irqContext = context;
+}
+
+void hv_wayland_set_hurry(HvWayland *display, void (*hurry)(void *), void *context) {
+    HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
+    if (!d) return;
+    d->hurryContext = context;
+    d->hurry = hurry;
 }
 
 void hv_wayland_resize(HvWayland *display, uint32_t width, uint32_t height, uint32_t scale) {
