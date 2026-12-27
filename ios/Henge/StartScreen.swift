@@ -8,6 +8,8 @@ struct StartScreen: View {
     @Environment(\.accessibilityReduceMotion) private var calm
     @Environment(\.horizontalSizeClass) private var width
     @State private var stuck = false
+    /// The mark has opened all the way. A clear layer over the desktop would still cost a blend for every frame.
+    @State private var gone = false
 
     private var state: LinuxModel.State { model.state }
     private var opened: Bool { state == .on }
@@ -31,9 +33,14 @@ struct StartScreen: View {
         .animation(Theme.ease(0.6), value: level)
         .animation(Theme.ease(0.6), value: glow)
         .animation(calm ? Theme.ease(0.28) : .easeIn(duration: 0.7), value: opened)
-        .opacity(calm && opened ? 0 : 1)
+        .opacity(opened && (calm || gone) ? 0 : 1)
         .allowsHitTesting(!opened)
         .accessibilityHidden(opened)
+        .task(id: opened) {
+            gone = false
+            guard opened, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            gone = true
+        }
         .task(id: state == .shuttingDown) {
             stuck = false
             guard state == .shuttingDown, (try? await Task.sleep(for: .seconds(20))) != nil else { return }
