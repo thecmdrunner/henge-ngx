@@ -4,7 +4,7 @@
 
 - The app is now Rove: one Linux and one screen. macOS is gone from it.
 - A start screen that shows what Linux is doing, and opens onto the desktop.
-- Rove can approve itself on the iPad, with its own local VPN and no other app. This is new, and not yet proven end to end.
+- Rove approves itself on the iPad, with its own local VPN. No Mac and no other app is needed.
 - Linux starts by itself when Rove opens, once approved.
 - JIT and engine settings are behind Developer mode.
 - Linux can be backed up and moved between installs.

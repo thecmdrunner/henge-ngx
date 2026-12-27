@@ -64,7 +64,7 @@
 	<string>Rove uses it to talk to this iPad, so Linux may run. Nothing leaves the iPad.</string>
 	<key>UIAppFonts</key>
 	<array>
-		<string>SchibstedGrotesk.ttf</string>
+		<string>Figtree.ttf</string>
 		<string>GeistMono.ttf</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>

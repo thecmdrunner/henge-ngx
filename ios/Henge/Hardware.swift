@@ -17,6 +17,7 @@ enum Device {
 enum HardwareKeys {
     private static var held: Set<UInt8> = []
     private static var lastKey: CFTimeInterval = 0
+    private static var pressed = 0
 
     /// With the on-screen keyboard's view holding the keyboard, iOS may also offer a hardware key as
     /// text, and again as it repeats. Linux has the key already, and repeats it itself.
@@ -43,6 +44,11 @@ enum HardwareKeys {
                 continue
             }
             let usage = UInt8(raw)
+            if down {
+                // How many, never which: the log must not hold what is typed.
+                pressed += 1
+                if [1, 10, 100, 1000].contains(pressed) { HengeLog.log("input", "hardware keys pressed so far: \(pressed)") }
+            }
             if down ? held.insert(usage).inserted : held.remove(usage) != nil { henge_vm_key_hid(usage, down ? 1 : 0) }
             guard usage < 0xe0 else { continue }
             lastKey = CACurrentMediaTime()

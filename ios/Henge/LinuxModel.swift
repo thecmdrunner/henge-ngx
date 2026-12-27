@@ -17,8 +17,6 @@ final class LinuxModel {
 
     /// Off by default: shows how things work underneath, for finding out why they don't.
     static let developerKey = "rove.developerMode"
-    /// How long the last start took, so the sun can keep pace with the next one.
-    private static let startSecondsKey = "rove.startSeconds"
 
     let installer = OmarchyInstaller.bundled
     private(set) var session: OmarchySession?
@@ -40,10 +38,6 @@ final class LinuxModel {
     init() { received = installer?.received ?? 0 }
 
     var downloadBytes: Int64 { installer?.manifest.bytes ?? 0 }
-    var expectedStart: Double {
-        let last = UserDefaults.standard.double(forKey: Self.startSecondsKey)
-        return (3...180).contains(last) ? last : 30
-    }
 
     var state: State {
         if let pretended { return pretended }
@@ -144,7 +138,6 @@ final class LinuxModel {
         guard !desktopShown, let session, session.phase == .running else { return }
         desktopShown = true
         let elapsed = ContinuousClock.now - startedAt
-        UserDefaults.standard.set(Double(elapsed.components.seconds), forKey: Self.startSecondsKey)
         HengeLog.log("app", "desktop shown after \(elapsed.components.seconds) s")
     }
 

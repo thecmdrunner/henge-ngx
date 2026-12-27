@@ -3,18 +3,18 @@ import UIKit
 
 /// Rove's look, from the brand's tokens (github.com/thecmdrunner/rove, brand/tokens.json). The app is always dark.
 enum Theme {
-    static let base = Color(hex: 0x0B1214)
-    static let surface = Color(hex: 0x141E21)
-    static let raised = Color(hex: 0x1E2B2F)
-    static let text = Color(hex: 0xF3F8F7)
-    static let muted = Color(hex: 0xA3B5B7)
+    static let base = Color(hex: 0x000000)
+    static let surface = Color(hex: 0x131518)
+    static let raised = Color(hex: 0x1F2226)
+    static let text = Color(hex: 0xFFFFFF)
+    static let muted = Color(hex: 0xA0A7B1)
     /// What is selected, focused or switched on. The main button is solid `text` instead.
-    static let accent = Color(hex: 0x2FD0C0)
+    static let accent = Color(hex: 0x6480FF)
     static let danger = Color(hex: 0xFF7F87)
 
-    /// Schibsted Grotesk, growing with the reader's text size.
+    /// Figtree, growing with the reader's text size.
     static func font(_ size: CGFloat, _ weight: CGFloat = 400, relativeTo style: UIFont.TextStyle = .body) -> Font {
-        Font(UIFontMetrics(forTextStyle: style).scaledFont(for: variable("Schibsted Grotesk", size, weight)))
+        Font(UIFontMetrics(forTextStyle: style).scaledFont(for: variable("Figtree", size, weight)))
     }
 
     static func mono(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(variable("Geist Mono", size, weight)) }
@@ -41,7 +41,7 @@ struct PillButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Theme.font(20, 650, relativeTo: .title3))
+            .font(Theme.font(20, 700, relativeTo: .title3))
             .foregroundStyle(enabled ? Theme.base : Theme.muted)
             .padding(.horizontal, 44)
             .frame(minWidth: 240, minHeight: 64)

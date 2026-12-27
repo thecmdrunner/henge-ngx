@@ -35,6 +35,7 @@ struct KeyboardCatcher: UIViewRepresentable {
         required init?(coder: NSCoder) { fatalError("made in code") }
 
         deinit {
+            watch?.invalidate()
             if let hiding { NotificationCenter.default.removeObserver(hiding) }
         }
 
@@ -62,11 +63,25 @@ struct KeyboardCatcher: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             takeKeyboard()
+            watch?.invalidate()
+            guard window != nil else { return }
+            // Sheets, alerts and iPadOS itself take the keyboard, and nothing says when they are done with it.
+            watch = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.takeKeyboard() }
         }
+
+        private var watch: Timer?
+        private var held: Bool?
 
         /// Called often, which also takes the keyboard back after a sheet has had it.
         func takeKeyboard() {
             guard let window, window.rootViewController?.presentedViewController == nil else { return }
+            defer {
+                let now = listener.isFirstResponder || typer.isFirstResponder
+                if now != held {
+                    held = now
+                    HengeLog.log("input", "keyboard \(now ? "goes to Linux" : "not taken") (\(typing ? "on-screen" : "hardware only"), key window \(window.isKeyWindow))")
+                }
+            }
             if !typing { keyboardWasWide = nil }
             if typing && keyboardWasWide == nil {
                 keyboardWasWide = window.bounds.width > window.bounds.height

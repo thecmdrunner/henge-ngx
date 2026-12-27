@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/rove-start.png" width="760" alt="Rove on an iPad: an orange sun behind teal waves, the words Linux is ready, and a Start button">
+  <img src="docs/rove.png" width="760" alt="Rove: leave the laptop at home. Real Linux, running locally on your iPad.">
 </p>
 
 <h1 align="center">Rove for iPad</h1>
@@ -14,7 +14,7 @@ They made the engine that runs Linux here. Their apps also run macOS; this one d
 
 ## What it does
 
-- **One screen.** Install Linux, start it, shut it down. The sun rises as Linux starts, then opens onto the desktop.
+- **One screen.** Install Linux, start it, shut it down. The R fills in as Linux installs, and opens onto the desktop when Linux is up.
 - **Approve it once.** iPadOS lets an app run generated code only when a paired computer approves it. Rove pairs the iPad with
   itself, in three steps. [How that works](https://github.com/thecmdrunner/rove/blob/main/docs/without-the-mac.md).
 - **Real touch, keyboard, mouse and trackpad**, sound, shared copied text, and a Shared folder in the Files app.
@@ -64,4 +64,4 @@ test-arch-installer test-arch-resources test-arch-pointer test-omarchy-clipboard
 
 GPL-2.0-or-later. The app compiles in usbmuxd (GPLv2 or GPLv3) and code from Husk (GPL-2.0-or-later), so the shipped binary is a combined GPL work. It cannot go on the App Store. See [docs/licensing.md](docs/licensing.md).
 
-The Schibsted Grotesk and Geist Mono fonts are under the SIL Open Font License. Their licences are in `ios/Henge/Fonts`.
+The Figtree and Geist Mono fonts are under the SIL Open Font License. Their licences are in `ios/Henge/Fonts`.

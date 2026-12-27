@@ -1,33 +1,22 @@
 import SwiftUI
 
-/// The whole app until Linux is on: one picture, one sentence, one button.
-/// Pulling the sun up starts Linux as the button does.
+/// The whole app until Linux is on: one mark, one sentence, one button.
 struct StartScreen: View {
     let model: LinuxModel
     let openSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var calm
     @Environment(\.horizontalSizeClass) private var width
-    @AppStorage(LinuxModel.developerKey) private var developer = false
-    /// Where the finger holds the sun, while it does.
-    @State private var held: Double?
-    /// The sun creeps up while Linux starts. It has no number to show, so it shows none.
-    @State private var climbed = 0.0
     @State private var stuck = false
-    /// The sea's place when it last came to rest, and since when it has been moving.
-    @State private var sea = 0.0
-    @State private var movingSince: Date?
 
     private var state: LinuxModel.State { model.state }
+    private var opened: Bool { state == .on }
 
     var body: some View {
         ZStack {
-            GeometryReader { screen in
-                scene
-                    .contentShape(Rectangle())
-                    .gesture(pull(in: screen.size), including: state == .off ? .all : .none)
+            TimelineView(.animation(paused: calm || !working)) { time in
+                MarkScene(level: level, glow: glow, cursor: cursor(at: time.date), open: opened && !calm ? 1 : 0)
             }
-            .ignoresSafeArea()
             VStack(spacing: 0) {
                 bar
                 Spacer(minLength: 0)
@@ -36,14 +25,15 @@ struct StartScreen: View {
                     .padding(.horizontal, 24)
                     .padding(.bottom, width == .compact ? 24 : 56)
             }
-            .opacity(state == .on ? 0 : 1)
+            .opacity(opened ? 0 : 1)
+            .animation(Theme.ease(0.16), value: opened)
         }
-        .animation(calm ? Theme.ease(0.16) : .spring(duration: 0.7, bounce: 0.12), value: sun)
-        .animation(calm ? Theme.ease(0.28) : .easeInOut(duration: 0.75), value: state == .on)
-        .opacity(calm && state == .on ? 0 : 1)
-        .allowsHitTesting(state != .on)
-        .accessibilityHidden(state == .on)
-        .task(id: state == .starting) { await climb() }
+        .animation(Theme.ease(0.6), value: level)
+        .animation(Theme.ease(0.6), value: glow)
+        .animation(calm ? Theme.ease(0.28) : .easeIn(duration: 0.7), value: opened)
+        .opacity(calm && opened ? 0 : 1)
+        .allowsHitTesting(!opened)
+        .accessibilityHidden(opened)
         .task(id: state == .shuttingDown) {
             stuck = false
             guard state == .shuttingDown, (try? await Task.sleep(for: .seconds(20))) != nil else { return }
@@ -51,80 +41,44 @@ struct StartScreen: View {
         }
     }
 
-    // MARK: The picture
-
-    /// The sea moves while Rove works, and rests when it is your turn.
-    private var scene: some View {
-        TimelineView(.animation(paused: calm || !working)) { time in
-            WaveScene(sun: sun, open: state == .on && !calm ? 1 : 0,
-                      drift: sea + (movingSince.map { max(0, time.date.timeIntervalSince($0)) } ?? 0) * 0.5)
-        }
-        .onChange(of: working, initial: true) { _, working in
-            if working {
-                movingSince = .now
-            } else if let since = movingSince {
-                sea += Date.now.timeIntervalSince(since) * 0.5
-                movingSince = nil
-            }
-        }
-    }
+    // MARK: The mark
 
     private var working: Bool {
         switch state {
-        case .installing, .starting, .shuttingDown: true
+        case .starting, .shuttingDown: true
         default: false
         }
     }
 
-    private var sun: Double {
+    /// How much of the R is filled in: all of it once Linux is installed.
+    private var level: Double {
         switch state {
-        case .notInstalled: 0.2
-        case .installing(let progress): 0.2 + 0.3 * progress.fraction
-        case .installFailed, .startFailed: 0.24
-        case .off: held ?? 0.5
-        case .starting: 0.6 + 0.35 * climbed
-        case .on: 0.95
-        case .shuttingDown: 0.3
+        case .notInstalled, .installFailed: 0
+        case .installing(let progress): progress.fraction
+        default: 1
         }
     }
 
-    private func climb() async {
-        climbed = 0
-        guard state == .starting else { return }
-        let begun = ContinuousClock.now
-        while !Task.isCancelled {
-            let gone = (ContinuousClock.now - begun) / .seconds(1)
-            // Most of the way in the usual time, then ever slower: it never claims to have arrived.
-            climbed = 1 - exp(-2 * gone / model.expectedStart)
-            try? await Task.sleep(for: .milliseconds(500))
+    private var glow: Double {
+        switch state {
+        case .installFailed, .startFailed: 0
+        case .shuttingDown: 0.4
+        case .starting, .on: 1
+        default: 0.8
         }
     }
 
-    private func pull(in size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 6)
-            .onChanged { drag in
-                let moved = -drag.translation.height / WaveScene.travel(in: size)
-                // With the finger up to the top; past either end it gives less and less.
-                let wanted = 0.5 + moved
-                var now = Transaction()
-                now.disablesAnimations = true
-                withTransaction(now) {
-                    held = wanted > 1 ? 1 + (wanted - 1) * 0.3 : wanted < 0.5 ? 0.5 + (wanted - 0.5) * 0.3 : wanted
-                }
-            }
-            .onEnded { drag in
-                let landing = 0.5 - drag.predictedEndTranslation.height / WaveScene.travel(in: size)
-                held = nil
-                if landing > 0.8 { model.start() }
-            }
+    /// The stem of the R blinks like a terminal's cursor while Linux works.
+    private func cursor(at time: Date) -> Double {
+        guard working, !calm else { return 1 }
+        let beat = time.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1)
+        return 0.15 + 0.85 * min(1, max(0, abs(beat - 0.55) / 0.08 - 2.4))
     }
 
     // MARK: The words
 
     private var bar: some View {
         HStack(spacing: 10) {
-            RoveMark().frame(height: 26)
-            Text("Rove").font(Theme.font(26, 700)).tracking(-0.9)
             Spacer()
             Button(action: openSettings) {
                 Image(systemName: "gearshape.fill")
@@ -145,8 +99,8 @@ struct StartScreen: View {
     private var words: some View {
         VStack(spacing: 0) {
             Text(headline)
-                .font(Theme.font(width == .compact ? 44 : 68, 700, relativeTo: .largeTitle))
-                .tracking(width == .compact ? -1.5 : -2.4)
+                .font(Theme.font(width == .compact ? 48 : 80, 800, relativeTo: .largeTitle))
+                .tracking(width == .compact ? -2 : -3.6)
                 .foregroundStyle(Theme.text)
                 .accessibilityAddTraits(.isHeader)
             Text(detail)
@@ -201,7 +155,7 @@ struct StartScreen: View {
             "A \(ByteText.string(model.downloadBytes)) download. It needs \(OmarchyInstaller.setupGiB) GB of free space."
         case .installing(let progress): progress.sentence
         case .installFailed(let reason), .startFailed(let reason): reason
-        case .off: "Pull up the sun, or tap Start."
+        case .off: "Tap Start to open your desktop."
         case .starting, .on: "This takes a moment."
         case .shuttingDown: stuck ? "This is taking longer than usual." : "Saving everything first."
         }

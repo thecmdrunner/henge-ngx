@@ -12,6 +12,7 @@ import UIKit
 ///   omarchy-set MEM CPUS   memory (GB) and CPUs for the next start
 ///   omarchy-backup     copy Linux, shut down, into Documents/Backup without the disk's empty space
 ///   omarchy-restore    install Linux from Documents/Backup, unless it is installed already
+///   start              tap Start
 ///   show STATE         draw the start screen in a state without being in it: get, half, installing, broken, off,
 ///                      starting, stopping, failed, or real for what is true
 ///   settings, approve, close   open Settings or the approval, or close them
@@ -127,6 +128,7 @@ enum Autopilot {
         case "close":
             settings.wrappedValue = false
             model.approving = false
+        case "start": model.start() // as the Start button does, with the app's own approval
         case "shutdown": model.shutDown()
         case "omarchy-set":
             let v = arg.split(separator: " ").compactMap { Int($0) }

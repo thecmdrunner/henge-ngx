@@ -46,7 +46,7 @@ struct ApprovalSheet: View {
                     VStack(spacing: 10) {
                         row(.begin, "Tap Begin", "Allow what the \(Device.name) asks. Wi-Fi has to be on.")
                         row(.settings, "Open Settings › Privacy & Security › Developer Mode",
-                            "At the bottom, tap Pair with \(OnDevicePairing.hostName).")
+                            "At the bottom, tap Pair with \(OnDevicePairing.hostName). Search Settings for Developer Mode if you can’t find it.")
                         row(.code, "Type in the code", "Rove shows it here and in a notification.")
                     }
                     if case .pin(let code) = pairing.phase { ticket(code) }
