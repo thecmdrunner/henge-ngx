@@ -384,6 +384,18 @@ HvWayland *hv_wayland_create(uint8_t *upload) {
     }
 }
 
+/* Packets already sent can still draw the texture, and they are drawn in this queue. */
+static void drop_after_draws(HengeWaylandDisplay *d, uint32_t token) {
+    unsigned i = (token & 63) - 1;
+    dispatch_async(d->work, ^{
+        @synchronized (d) {
+            if (d->tokens[i] != token) return;
+            if (d->holds[i]) d->gone[i] = YES;
+            else [d dropSurface:i];
+        }
+    });
+}
+
 /* Vulkan and wlroots run on independent vCPUs. Retain the texture across
    each import, even if the client concurrently destroys its swapchain. */
 uint32_t hv_wayland_share_texture(HvWayland *display, void *texture) {
@@ -417,7 +429,7 @@ void hv_wayland_unshare_texture(HvWayland *display, uint32_t token) {
         if (d->tokens[i] != token) return;
         /* A window on the screen keeps its last frame until it has another. */
         if (d->holds[i]) d->gone[i] = YES;
-        else [d dropSurface:i];
+        else drop_after_draws(d, token);
     }
 }
 
@@ -484,7 +496,7 @@ static void release_surface(HengeWaylandDisplay *d, uint32_t token) {
     @synchronized (d) {
         if (d->tokens[i] != token) return;
         d->released = d->lastUse[i];
-        if (d->holds[i] && !--d->holds[i] && d->gone[i]) [d dropSurface:i];
+        if (d->holds[i] && !--d->holds[i] && d->gone[i]) drop_after_draws(d, token);
     }
 }
 
