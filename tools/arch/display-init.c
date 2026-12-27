@@ -26,6 +26,8 @@
 #define ZINK "/newroot/usr/local/lib/henge/gl/lib/libgallium-25.1.9.so"
 #define VULKAN "/newroot/usr/local/lib/henge/libhenge-vulkan.so"
 #define GBM "/newroot/usr/lib/gbm/simpledrm_gbm.so"
+#define MALI "/newroot/usr/lib/libmali.so"
+#define MANIFESTS "/newroot/usr/share/vulkan/icd.d"
 #define GPU_CHECK "/newroot/usr/local/bin/henge-gpu"
 #define UNITS "/newroot/run/systemd/system"
 #define USER_RUNTIME "user-runtime-dir@1000.service"
@@ -120,6 +122,12 @@ static void graphics(void) {
            and libgbm then goes on to Mesa's. */
         if (symlink("/usr/local/lib/henge/libhenge-vulkan.so", GBM) && errno != EEXIST)
             dprintf(serial, "henge: no GPU buffers for Chromium (errno %d)\n", errno);
+        /* Chromium lets few drivers into the sandbox of its GPU process, and
+           goes by their names. It loads this one before the sandbox starts,
+           and the Vulkan loader may read this manifest inside. */
+        if ((symlink("/usr/local/lib/henge/libhenge-vulkan.so", MALI) && errno != EEXIST) ||
+            (rename(MANIFESTS "/henge.aarch64.json", MANIFESTS "/mali_icd.json") && errno != ENOENT))
+            dprintf(serial, "henge: no GPU in Chromium's sandbox (errno %d)\n", errno);
     } else {
         unlink("/libhenge-vulkan.so");
     }

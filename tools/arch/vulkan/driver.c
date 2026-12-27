@@ -4,6 +4,7 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 #define VK_USE_PLATFORM_XCB_KHR
 #define VK_USE_PLATFORM_XLIB_KHR
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -198,8 +199,58 @@ static VkResult enumerate(uint32_t *count, void *out, const void *data, size_t s
     if (*count) memcpy(out, data, stride * *count);
     return *count == available ? VK_SUCCESS : VK_INCOMPLETE;
 }
+static bool in_chromium; /* its GPU process, which cannot ask later */
 #include "pixmap.h"
 #include "sync.h"
+
+/* The device, with one of its slots for a client. */
+static int slot_open(unsigned *slot) {
+    int fd = open(HVK_NAME, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return -1;
+    for (*slot = 0; *slot < HVK_CLIENTS; ++*slot) {
+        struct flock l = {.l_type=F_WRLCK, .l_whence=SEEK_SET, .l_start=*slot, .l_len=1};
+        if (!fcntl(fd, F_OFD_SETLK, &l)) break;
+    }
+    return fd;
+}
+
+/* Chromium's GPU process loads this library, then starts its sandbox, then
+   uses Vulkan. In the sandbox it can open neither the device nor a library,
+   and a file lock ends it. So take what it will need while that is allowed:
+   a slot for ANGLE and one for WebGPU, which go around until it exits, and
+   the names libgbm and the Vulkan loader have for this library. */
+static struct { int fd; unsigned slot; bool used; } spare[2] = {{.fd=-1}, {.fd=-1}};
+static pthread_mutex_t spare_lock = PTHREAD_MUTEX_INITIALIZER;
+
+__attribute__((constructor)) static void prepare(void) {
+    if (!pixmap_client(getpid()) || !process_has(getpid(), "--type=gpu-process")) return;
+    in_chromium = true;
+    dlopen("/usr/lib/gbm/simpledrm_gbm.so", RTLD_LAZY);
+    dlopen("/usr/local/lib/henge/libhenge-vulkan.so", RTLD_LAZY);
+    for (unsigned i = 0; i < 2; i++) {
+        spare[i].fd = slot_open(&spare[i].slot);
+        if (spare[i].fd >= 0 && spare[i].slot == HVK_CLIENTS) { close(spare[i].fd); spare[i].fd = -1; }
+    }
+}
+static int slot_take(unsigned *slot) {
+    int fd = -1;
+    pthread_mutex_lock(&spare_lock);
+    for (unsigned i = 0; i < 2 && fd < 0; i++)
+        if (!spare[i].used && spare[i].fd >= 0) {
+            spare[i].used = true;
+            fd = spare[i].fd;
+            *slot = spare[i].slot;
+        }
+    pthread_mutex_unlock(&spare_lock);
+    return fd < 0 ? slot_open(slot) : fd;
+}
+static void slot_give(int fd) {
+    pthread_mutex_lock(&spare_lock);
+    for (unsigned i = 0; i < 2; i++)
+        if (spare[i].fd == fd) spare[i].used = false, fd = -1;
+    pthread_mutex_unlock(&spare_lock);
+    if (fd >= 0) close(fd);
+}
 
 static void gDestroyInstance(VkInstance instance, const VkAllocationCallbacks *allocator) {
     if (!instance) return;
@@ -218,7 +269,7 @@ static void gDestroyInstance(VkInstance instance, const VkAllocationCallbacks *a
     if (ctx->regs && ctx->regs != MAP_FAILED) munmap((void *)ctx->regs, ctx->page);
     if (ctx->shared && ctx->shared != MAP_FAILED) munmap(ctx->shared, HVK_CONTROL_SIZE);
     if (ctx->vram && ctx->vram != MAP_FAILED) munmap(ctx->vram, HVK_MEMORY_SIZE);
-    if (ctx->fd != -1) close(ctx->fd);
+    if (ctx->fd != -1) slot_give(ctx->fd);
     if (ctx->syncs != -1) close(ctx->syncs);
     pthread_mutex_destroy(&ctx->lock);
     free(ctx->commands);
@@ -238,15 +289,11 @@ static VkResult gCreateInstance(const VkInstanceCreateInfo *input, const VkAlloc
     ctx->trace = getenv("HENGE_VK_TRACE") != NULL;
     ctx->page = sysconf(_SC_PAGESIZE);
     pthread_mutex_init(&ctx->lock, NULL);
-    ctx->fd = open(HVK_NAME, O_RDWR | O_CLOEXEC);
+    ctx->fd = slot_take(&ctx->slot);
     VkResult result = VK_ERROR_INCOMPATIBLE_DRIVER;
     if (ctx->fd < 0 || ctx->page != HVK_PAGE) goto fail;
     ctx->regs = mmap(NULL, ctx->page, PROT_READ|PROT_WRITE, MAP_SHARED, ctx->fd, 0);
     if (ctx->regs == MAP_FAILED || ctx->regs[0] != HVK_MAGIC || ctx->regs[1] != HVK_REVISION) goto fail;
-    for (ctx->slot = 0; ctx->slot < HVK_CLIENTS; ++ctx->slot) {
-        struct flock l = {.l_type=F_WRLCK, .l_whence=SEEK_SET, .l_start=ctx->slot, .l_len=1};
-        if (!fcntl(ctx->fd, F_OFD_SETLK, &l)) break;
-    }
     if (ctx->slot == HVK_CLIENTS) { result = VK_ERROR_TOO_MANY_OBJECTS; goto fail; }
     ctx->shared = mmap(NULL, HVK_CONTROL_SIZE, PROT_READ|PROT_WRITE, MAP_SHARED, ctx->fd, ctx->page);
     ctx->vram = mmap(NULL, HVK_MEMORY_SIZE, PROT_READ|PROT_WRITE, MAP_SHARED, ctx->fd, 2*ctx->page);

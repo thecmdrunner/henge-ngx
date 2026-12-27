@@ -350,7 +350,7 @@ static void gbm_free(struct gbm_device *gbm) { free(gbm); }
 
 static struct gbm_device *gbm_open(int fd, uint32_t version) {
     /* NULL makes libgbm go on to Mesa's own backend, as without this one. */
-    struct gbm_device *gbm = version >= 1 && pixmap_client(getpid()) ? malloc(sizeof *gbm) : NULL;
+    struct gbm_device *gbm = version >= 1 && (in_chromium || pixmap_client(getpid())) ? malloc(sizeof *gbm) : NULL;
     if (gbm) *gbm = (struct gbm_device){.backend_version=1, .fd=fd, .name="henge", .destroy=gbm_free,
         .is_format_supported=gbm_supported, .get_format_modifier_plane_count=gbm_planes,
         .bo_create=gbm_create, .bo_import=gbm_import, .bo_map=gbm_map, .bo_unmap=gbm_unmap, .bo_write=gbm_write,
