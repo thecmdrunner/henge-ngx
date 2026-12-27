@@ -1,5 +1,16 @@
 # Changelog
 
+## Rove 0.1.0
+
+- The app is now Rove: one Linux and one screen. macOS is gone from it.
+- A start screen that shows what Linux is doing, and opens onto the desktop.
+- Rove approves itself on the iPad, with its own local VPN. No other app is needed.
+- Linux starts by itself when Rove opens, once approved.
+- JIT and engine settings are behind Developer mode.
+- Linux can be backed up and moved between installs.
+
+What follows is henge-ngx, which this is built on.
+
 henge-ngx collects the fixes from the community forks of [Leviidev/Henge](https://github.com/Leviidev/Henge)
 into one build, with a few additions, aimed above all at iPad (tested hardware: iPad Pro M4).
 Every change keeps its original author in the git history.
