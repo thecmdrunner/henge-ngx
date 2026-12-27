@@ -1,9 +1,11 @@
-/* Compiled into wlroots' Pixman backend for Henge only. The common path
-   sends the visible part of each surface, in scene order, to Metal. Other
-   render targets and unusual source transforms still use upstream Pixman. */
+/* Compiled into wlroots' Pixman backend for Henge only. The host keeps each
+   window's pixels, and a frame says what changed and where to draw it. Other
+   render targets and rotated surfaces still use upstream Pixman. */
 #include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 #include <wlr/util/log.h>
+#include <wlr/util/region.h>
 #include "metal-device.h"
 
 static volatile uint32_t *hm_registers;
@@ -13,8 +15,11 @@ static uint32_t hm_width, hm_height;
 static struct wlr_render_pass *hm_output;
 static bool hm_capture;
 static pixman_image_t *hm_scratch;
-static uint64_t hm_clock;
-static struct { uint64_t token, last; } hm_cache[HM_SLOTS];
+/* The windows whose pixels the host keeps. Least recently shown go first. */
+static struct { struct wlr_pixman_texture *texture; uint32_t bytes; uint64_t shown; } hm_images[HM_IMAGES];
+static uint32_t hm_image_bytes;
+static uint64_t hm_frame = 1;
+static struct timespec hm_began;
 
 void henge_begin_output(struct wlr_render_pass *pass, bool capture, uint32_t width, uint32_t height) {
     if (!hm_valid_size(width, height)) return;
@@ -26,7 +31,11 @@ void henge_begin_output(struct wlr_render_pass *pass, bool capture, uint32_t wid
         }
         hm_used = sizeof(*hm_batch);
         hm_batch->count = 0;
-        hm_registers[HM_SURFACE_ENABLE / 4] = HM_MAGIC;
+        if (!(hm_registers[HM_FEATURES / 4] & HM_HAS_IMAGES)) {
+            wlr_log(WLR_ERROR, "Henge Metal device too old for this compositor");
+            exit(EXIT_FAILURE);
+        }
+        hm_registers[HM_SURFACE_ENABLE / 4] = HM_ANY_SIZE;
     }
     if (hm_width != width || hm_height != height) {
         uint32_t mode = hm_mode(width, height);
@@ -44,6 +53,17 @@ void henge_begin_output(struct wlr_render_pass *pass, bool capture, uint32_t wid
     }
     hm_output = pass;
     hm_capture = capture;
+    clock_gettime(CLOCK_MONOTONIC, &hm_began);
+}
+
+/* Microseconds since the frame began, at least 1. */
+uint32_t henge_frame_time(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int64_t us = (now.tv_sec - hm_began.tv_sec) * INT64_C(1000000) + (now.tv_nsec - hm_began.tv_nsec) / 1000;
+    bool drew = hm_began.tv_sec;
+    hm_began = (struct timespec){0};
+    return !drew || us < 1 ? 1 : us > 1000000 ? 1000000 : us;
 }
 
 static void hm_send(bool present) {
@@ -58,6 +78,7 @@ static void hm_send(bool present) {
 static void hm_finish(pixman_image_t *image) {
     hm_send(true);
     hm_output = NULL;
+    ++hm_frame;
     if (!hm_capture) return;
     const uint32_t limit = hm_packet_rows(hm_width);
     for (uint32_t y = 0; y < hm_height;) {
@@ -82,134 +103,190 @@ static void hm_finish(pixman_image_t *image) {
 
 /* Only matching swapchain buffers have a tag in the first row's padding.
    Never assume padding exists after the last row of a client allocation. */
-static struct hm_surface hm_surface_tag(pixman_image_t *image) {
+static uint32_t hm_surface_token(pixman_image_t *image) {
     int w = pixman_image_get_width(image), h = pixman_image_get_height(image);
-    if (hm_registers && w > 0 && w <= (int)HM_WIDTH && h >= 2 && h <= (int)HM_HEIGHT &&
+    if (w > 0 && w <= (int)HM_IMAGE_AXIS && h >= 2 && h <= (int)HM_IMAGE_AXIS &&
         pixman_image_get_stride(image) == w * 4 + (int)sizeof(struct hm_surface) &&
         (pixman_image_get_format(image) == PIXMAN_x8r8g8b8 || pixman_image_get_format(image) == PIXMAN_a8r8g8b8)) {
         struct hm_surface tag;
         memcpy(&tag, pixman_image_get_data(image) + w, sizeof tag);
-        if (tag.magic == HM_SURFACE_MAGIC && tag.token && !(tag.token >> 31)) return tag;
+        if (tag.magic == HM_SURFACE_MAGIC && tag.token && !(tag.token >> 31)) return tag.token;
     }
-    return (struct hm_surface){0};
+    return 0;
 }
 
-/* Transformed surfaces and offscreen Pixman passes need actual pixels.
-   Consume the temporary image before the next Metal upload. */
+/* Transformed surfaces and offscreen Pixman passes need actual pixels. */
 static pixman_image_t *hm_materialize(pixman_image_t *image) {
-    struct hm_surface tag = hm_surface_tag(image);
-    if (!tag.token) return image;
+    uint32_t token = hm_registers ? hm_surface_token(image) : 0;
+    if (!token) return image;
     if (hm_batch->count) hm_send(false);
     int w = pixman_image_get_width(image), h = pixman_image_get_height(image);
-    hm_registers[HM_SURFACE_READ / 4] = tag.token;
-    atomic_thread_fence(memory_order_seq_cst);
-    if (hm_registers[HM_SURFACE_READ / 4] != (uint32_t)(w * h * 4)) return image;
-    atomic_thread_fence(memory_order_acquire);
-    pixman_image_t *copy = pixman_image_create_bits_no_clear(pixman_image_get_format(image), w, h,
-        (uint32_t *)hm_batch->pixels, w * 4);
-    return copy ? copy : image;
+    pixman_image_t *copy = pixman_image_create_bits(pixman_image_get_format(image), w, h, NULL, 0);
+    if (!copy) return image;
+    int stride = pixman_image_get_stride(copy);
+    for (int y = 0; y < h;) {
+        hm_registers[HM_SURFACE_ROW / 4] = y;
+        hm_registers[HM_SURFACE_READ / 4] = token;
+        atomic_thread_fence(memory_order_seq_cst);
+        int rows = hm_registers[HM_SURFACE_READ / 4] / (4 * w);
+        if (rows <= 0 || rows > h - y) break;
+        atomic_thread_fence(memory_order_acquire);
+        for (int i = 0; i < rows; i++, y++)
+            memcpy((uint8_t *)pixman_image_get_data(copy) + (size_t)y * stride, hm_batch->pixels + (size_t)i * w * 4, w * 4);
+    }
+    return copy;
 }
 
-/* A fresh texture is often a new frame from a client. Only keep it after
-   a second large draw, as when moving a window. The Pixman renderer locks
-   the underlying buffer until texture destruction and has no in-place
-   texture update method. Zero-initialized texture tokens prevent stale
-   hits when the allocator reuses an address. */
-static int hm_cache_slot(struct wlr_pixman_texture *texture, struct wlr_box dst,
-        const pixman_region32_t *clip) {
-    uint64_t now = ++hm_clock;
+static struct hm_draw *hm_add(uint32_t payload) {
+    if (hm_batch->count == HM_MAX_DRAWS || hm_used + payload > HM_CAPACITY) hm_send(false);
+    struct hm_draw *d = &hm_batch->draws[hm_batch->count++];
+    *d = (struct hm_draw){ .offset = hm_used };
+    hm_used += payload;
+    return d;
+}
+
+static void hm_copy(uint32_t offset, pixman_image_t *src, int x, int y, int w, int h) {
+    size_t pitch = pixman_image_get_stride(src);
+    const uint8_t *from = (uint8_t *)pixman_image_get_data(src) + (size_t)y * pitch + (size_t)x * 4;
+    uint8_t *to = (uint8_t *)hm_batch + offset;
+    if (pitch == (size_t)w * 4) memcpy(to, from, pitch * h);
+    else for (int row = 0; row < h; row++) memcpy(to + (size_t)row * w * 4, from + row * pitch, w * 4);
+}
+
+static void hm_forget(struct wlr_pixman_texture *texture) {
+    if (!texture->henge_image) return;
+    unsigned i = texture->henge_image - 1;
+    *hm_add(0) = (struct hm_draw){ .flags = HM_DEFINE, .bgra = i };
+    texture->henge_image = 0;
+    pixman_region32_fini(&texture->henge_damage);
+    hm_image_bytes -= hm_images[i].bytes;
+    hm_images[i].texture = NULL;
+    hm_images[i].bytes = 0;
+}
+
+/* Finds room for one more window without touching those in this frame. */
+static bool hm_keep(struct wlr_pixman_texture *texture, uint32_t bytes) {
+    for (;;) {
+        unsigned slot = HM_IMAGES, oldest = HM_IMAGES;
+        for (unsigned i = 0; i < HM_IMAGES; i++) {
+            if (!hm_images[i].texture) {
+                if (hm_images[i].shown != hm_frame) slot = i;
+            } else if (hm_images[i].shown != hm_frame &&
+                    (oldest == HM_IMAGES || hm_images[i].shown < hm_images[oldest].shown)) {
+                oldest = i;
+            }
+        }
+        if (slot < HM_IMAGES && hm_image_bytes + bytes <= HM_IMAGE_BYTES) {
+            hm_images[slot].texture = texture;
+            hm_images[slot].bytes = bytes;
+            hm_image_bytes += bytes;
+            texture->henge_image = slot + 1;
+            return true;
+        }
+        if (oldest == HM_IMAGES) return false;
+        hm_forget(hm_images[oldest].texture);
+    }
+}
+
+/* Brings the part of the host's copy that is about to be shown up to date.
+   Returns its number, or -1 when the pixels have to travel with the draw. */
+static int hm_image(struct wlr_pixman_texture *texture, const struct wlr_box *part) {
     pixman_image_t *image = texture->image;
-    struct hm_surface tag = hm_surface_tag(image);
-    if (!tag.token && !texture->henge_token) {
-        texture->henge_token = now;
-        return -1;
-    }
-    uint64_t key = tag.token ? (UINT64_C(1) << 63) | ((uint64_t)tag.token << 32) | tag.serial : texture->henge_token;
-    unsigned slot = 0;
-    for (unsigned i = 0; i < HM_SLOTS; i++) {
-        if (hm_cache[i].token == key) {
-            hm_cache[i].last = now;
-            return (int)i;
-        }
-        if (hm_cache[i].last < hm_cache[slot].last) slot = i;
-    }
     int w = pixman_image_get_width(image), h = pixman_image_get_height(image);
-    if (tag.token) {
-        if (hm_batch->count) hm_send(false);
-        hm_registers[HM_SURFACE_REG / 4 + slot] = tag.token;
-        atomic_thread_fence(memory_order_seq_cst);
-        if (hm_registers[HM_SURFACE_REG / 4 + slot] != (uint32_t)(w * h * 4)) {
-            hm_cache[slot].token = 0;
-            return -1;
-        }
-        hm_cache[slot].token = key;
-        hm_cache[slot].last = now;
-        return (int)slot;
+    if (!texture->henge_image) {
+        if (w <= 0 || h <= 0 || w > (int)HM_IMAGE_AXIS || h > (int)HM_IMAGE_AXIS ||
+            !hm_keep(texture, 4 * w * h)) return -1;
+        *hm_add(0) = (struct hm_draw){ .width = w, .height = h, .flags = HM_DEFINE, .bgra = texture->henge_image - 1 };
+        pixman_region32_init_rect(&texture->henge_damage, 0, 0, w, h);
     }
-    if (w <= 0 || h <= 0 || w > (int)HM_WIDTH || h > (int)HM_HEIGHT || w * h < 65536) return -1;
-    /* A blink or a pointer update shouldn't upload an entire surface. */
-    if (clip) {
-        int n, area = 0;
-        const pixman_box32_t *boxes = pixman_region32_rectangles(clip, &n);
-        for (int i = 0; i < n; ++i) {
-            struct wlr_box b = {boxes[i].x1, boxes[i].y1,
-                boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1};
-            if (wlr_box_intersection(&b, &b, &dst)) area += b.width * b.height;
-        }
-        if (area < w * h / 4) return -1;
+    unsigned slot = texture->henge_image - 1;
+    hm_images[slot].shown = hm_frame;
+    int count;
+    pixman_region32_t stale;
+    pixman_region32_init(&stale);
+    pixman_region32_intersect_rect(&stale, &texture->henge_damage, part->x, part->y, part->width, part->height);
+    if (pixman_region32_n_rects(&stale) > 32) {
+        pixman_box32_t all = *pixman_region32_extents(&stale);
+        pixman_region32_fini(&stale);
+        pixman_region32_init_rect(&stale, all.x1, all.y1, all.x2 - all.x1, all.y2 - all.y1);
     }
-    if (hm_batch->count) hm_send(false);
-    const uint8_t *src = (const uint8_t *)pixman_image_get_data(image);
-    int stride = pixman_image_get_stride(image);
-    if (stride == w * 4) memcpy(hm_batch->pixels, src, (size_t)stride * h);
-    else for (int y = 0; y < h; ++y)
-        memcpy(hm_batch->pixels + y * w * 4, src + (size_t)y * stride, w * 4);
-    atomic_thread_fence(memory_order_release);
-    hm_registers[HM_SLOT_REG / 4 + slot] = w * h * 4;
-    atomic_thread_fence(memory_order_seq_cst);
-    hm_cache[slot].token = texture->henge_token;
-    hm_cache[slot].last = now;
-    return (int)slot;
+    const pixman_box32_t *boxes = pixman_region32_rectangles(&stale, &count);
+    for (int i = 0; i < count; i++) {
+        int x = boxes[i].x1, width = boxes[i].x2 - x;
+        for (int y = boxes[i].y1; y < boxes[i].y2;) {
+            int rows = boxes[i].y2 - y, room = (HM_CAPACITY - hm_used) / (4 * width);
+            if (hm_batch->count == HM_MAX_DRAWS || (rows > room && room < 64)) {
+                hm_send(false);
+                room = hm_packet_rows(width);
+            }
+            if (rows > room) rows = room;
+            struct hm_draw *d = hm_add(4 * width * rows);
+            hm_copy(d->offset, image, x, y, width, rows);
+            *d = (struct hm_draw){x, y, width, rows, d->offset, HM_UPLOAD, slot, 0};
+            y += rows;
+        }
+    }
+    pixman_region32_subtract(&texture->henge_damage, &texture->henge_damage, &stale);
+    pixman_region32_fini(&stale);
+    return slot;
+}
+
+/* From here the host keeps a client's own texture, even if the client exits.
+   The client may write to the previous one again once this returns. */
+void henge_texture_attach(struct wlr_pixman_texture *texture, pixman_image_t *image) {
+    uint32_t last = texture->henge_surface;
+    texture->henge_surface = hm_registers && image ? hm_surface_token(image) : 0;
+    if (texture->henge_surface) hm_registers[HM_SURFACE_HOLD / 4] = texture->henge_surface;
+    if (!last) return;
+    hm_registers[HM_SURFACE_DONE / 4] = last;
+    for (int i = 0; i < 1000 && !hm_registers[HM_SURFACE_DONE / 4]; i++)
+        nanosleep(&(struct timespec){ .tv_nsec = 100000 }, NULL);
+}
+
+void henge_texture_destroy(struct wlr_pixman_texture *texture) {
+    henge_texture_attach(texture, NULL);
+    hm_forget(texture);
+}
+
+/* The host may not have received what the last frames sent. */
+void henge_send_again(void) {
+    for (unsigned i = 0; i < HM_IMAGES; i++) {
+        struct wlr_pixman_texture *texture = hm_images[i].texture;
+        if (!texture) continue;
+        pixman_region32_fini(&texture->henge_damage);
+        pixman_region32_init_rect(&texture->henge_damage, 0, 0, texture->wlr_texture.width, texture->wlr_texture.height);
+    }
+}
+
+void henge_texture_update(struct wlr_pixman_texture *texture, const pixman_region32_t *damage) {
+    if (!texture->henge_image) return;
+    /* Damage scaled from surface to buffer can come out a pixel short. */
+    pixman_region32_t grown;
+    pixman_region32_init(&grown);
+    wlr_region_expand(&grown, damage, 1);
+    pixman_region32_union(&texture->henge_damage, &texture->henge_damage, &grown);
+    pixman_region32_fini(&grown);
+    pixman_region32_intersect_rect(&texture->henge_damage, &texture->henge_damage, 0, 0,
+        texture->wlr_texture.width, texture->wlr_texture.height);
 }
 
 static uint32_t hm_channel(float value) {
     return (uint32_t)(fminf(1, fmaxf(0, value)) * 255 + 0.5f);
 }
 
-static void hm_draw_strip(int x, int y, int w, int h, uint32_t flags,
-        uint32_t color, uint32_t alpha, pixman_image_t *src, int sx, int sy) {
-    uint32_t bytes = src && !(flags & HM_CACHED) ? 4 * w * h : 0;
-    if (hm_batch->count == HM_MAX_DRAWS || hm_used + bytes > HM_CAPACITY) hm_send(false);
-    struct hm_draw *d = &hm_batch->draws[hm_batch->count++];
-    *d = (struct hm_draw){x, y, w, h, hm_used, flags, color, alpha};
-    if (!src) return;
-    if (flags & HM_CACHED) {
-        uint32_t stride = pixman_image_get_width(src);
-        d->offset = color * HM_SLOT_BYTES + 4 * (sy * stride + sx);
-        d->bgra = stride;
-        return;
-    }
-    size_t pitch = pixman_image_get_stride(src);
-    const uint8_t *pixels = (uint8_t *)pixman_image_get_data(src) +
-        (size_t)sy * pitch + (size_t)sx * 4;
-    uint8_t *target = (uint8_t *)hm_batch + hm_used;
-    if (pitch == (size_t)w * 4) {
-        memcpy(target, pixels, bytes);
-    } else {
-        for (int row = 0; row < h; row++)
-            memcpy(target + row * w * 4, pixels + row * pitch, w * 4);
-    }
-    hm_used += bytes;
-}
-
 /* Clip before copying. Moving a pointer over a large window should cost
    only the old and new cursor rectangles. All coordinates here are pixels. */
-static void hm_draw(struct wlr_box dst, const pixman_region32_t *clip, uint32_t flags,
-        uint32_t color, uint32_t alpha, pixman_image_t *src, int sx, int sy) {
+static pixman_region32_t hm_visible(struct wlr_box dst, const pixman_region32_t *clip) {
     pixman_region32_t region;
     pixman_region32_init_rect(&region, dst.x, dst.y, dst.width, dst.height);
     pixman_region32_intersect_rect(&region, &region, 0, 0, hm_width, hm_height);
     if (clip) pixman_region32_intersect(&region, &region, clip);
+    return region;
+}
+
+static void hm_draw(struct wlr_box dst, const pixman_region32_t *clip, uint32_t flags,
+        uint32_t color, uint32_t alpha, pixman_image_t *src, int sx, int sy) {
+    pixman_region32_t region = hm_visible(dst, clip);
     int count;
     const pixman_box32_t *rects = pixman_region32_rectangles(&region, &count);
     for (int i = 0; i < count; ++i) {
@@ -217,22 +294,60 @@ static void hm_draw(struct wlr_box dst, const pixman_region32_t *clip, uint32_t 
         int w = rects[i].x2 - x, h = rects[i].y2 - y;
         /* Only pixel data needs splitting. Preserve the order of the clipped
            rectangles and present once, after all strips have been sent. */
-        int rows = src && !(flags & HM_CACHED) ? (int)hm_packet_rows(w) : h;
-        if (rows <= 0) continue;
+        int rows = src ? (int)hm_packet_rows(w) : h;
         for (int dy = 0; dy < h; dy += rows) {
-            hm_draw_strip(x, y + dy, w, h - dy < rows ? h - dy : rows,
-                flags, color, alpha, src, sx + x - dst.x, sy + y + dy - dst.y);
+            int n = h - dy < rows ? h - dy : rows;
+            struct hm_draw *d = hm_add(src ? 4 * w * n : 0);
+            *d = (struct hm_draw){x, y + dy, w, n, d->offset, flags, color, alpha};
+            if (src) hm_copy(d->offset, src, sx + x - dst.x, sy + y + dy - dst.y, w, n);
         }
     }
     pixman_region32_fini(&region);
 }
 
+/* Where output pixels come from, the same way as Pixman's transform. */
+static struct hm_source hm_map(struct wlr_box dst, const struct wlr_fbox *src, enum wl_output_transform transform) {
+    static const int cosine[] = {1, 0, -1, 0}, sine[] = {0, 1, 0, -1};
+    unsigned turn = transform & 3;
+    bool flip = transform & 4;
+    double c = cosine[turn], s = sine[turn], w = src->width, h = src->height;
+    double kx = (turn & 1 ? h : w) / dst.width, ky = (turn & 1 ? w : h) / dst.height;
+    double tx = turn == 2 ? w : turn == 3 ? h : 0, ty = turn == 2 ? h : turn == 1 ? w : 0;
+    double xx = c * kx, xy = -s * ky, yx = s * kx, yy = c * ky;
+    double x = s * ty - c * tx, y = -s * tx - c * ty;
+    if (flip) { x = w - x; xx = -xx; xy = -xy; }
+    return (struct hm_source){
+        .x = src->x + x - xx * dst.x - xy * dst.y, .y = src->y + y - yx * dst.x - yy * dst.y,
+        .column = {xx, yx}, .row = {xy, yy},
+    };
+}
+
+/* Pixels the host already has, at any size and angle. */
+static void hm_draw_image(struct wlr_box dst, struct hm_source source, const pixman_region32_t *clip,
+        uint32_t flags, uint32_t image, uint32_t alpha) {
+    pixman_region32_t region = hm_visible(dst, clip);
+    int count;
+    const pixman_box32_t *rects = pixman_region32_rectangles(&region, &count);
+    uint32_t offset = 0;
+    for (int i = 0; i < count; ++i) {
+        if (!offset || hm_batch->count == HM_MAX_DRAWS) {
+            if (hm_batch->count == HM_MAX_DRAWS || hm_used + sizeof source > HM_CAPACITY) hm_send(false);
+            offset = hm_used;
+            hm_used += sizeof source;
+            memcpy((uint8_t *)hm_batch + offset, &source, sizeof source);
+        }
+        *hm_add(0) = (struct hm_draw){rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1, rects[i].y2 - rects[i].y1,
+            offset, flags, image, alpha};
+    }
+    pixman_region32_fini(&region);
+}
+
 static bool hm_texture(const struct wlr_render_texture_options *options,
-        pixman_image_t *image, struct wlr_box dst, struct wlr_box src) {
-    if (options->transform != WL_OUTPUT_TRANSFORM_NORMAL || src.width != dst.width ||
-        src.height != dst.height || src.x < 0 || src.y < 0 ||
-        src.x > pixman_image_get_width(image) - src.width ||
-        src.y > pixman_image_get_height(image) - src.height || pixman_image_get_stride(image) <= 0)
+        pixman_image_t *image, struct wlr_box dst, const struct wlr_fbox *src) {
+    int w = pixman_image_get_width(image), h = pixman_image_get_height(image);
+    if (dst.width <= 0 || dst.height <= 0 ||
+        src->width <= 0 || src->height <= 0 || src->x < 0 || src->y < 0 || src->x + src->width > w ||
+        src->y + src->height > h || pixman_image_get_stride(image) <= 0)
         return false;
     uint32_t flags = options->blend_mode == WLR_RENDER_BLEND_MODE_NONE ? HM_COPY : 0;
     switch (pixman_image_get_format(image)) {
@@ -243,10 +358,30 @@ static bool hm_texture(const struct wlr_render_texture_options *options,
     default: return false;
     }
     struct wlr_pixman_texture *texture = wl_container_of(options->texture, texture, wlr_texture);
-    int slot = hm_cache_slot(texture, dst, options->clip);
-    if (slot >= 0) flags |= HM_CACHED;
-    hm_draw(dst, options->clip, flags, slot < 0 ? 0 : (uint32_t)slot, hm_channel(wlr_render_texture_options_get_alpha(options)),
-        image, src.x, src.y);
+    uint32_t alpha = hm_channel(wlr_render_texture_options_get_alpha(options));
+    bool exact = options->transform == WL_OUTPUT_TRANSFORM_NORMAL && src->width == dst.width && src->height == dst.height &&
+        src->x == floor(src->x) && src->y == floor(src->y);
+    if (options->filter_mode == WLR_SCALE_FILTER_NEAREST) flags |= HM_NEAREST;
+    const struct hm_source from = hm_map(dst, src, options->transform);
+    if (texture->henge_surface) {
+        hm_draw_image(dst, from, options->clip, flags | HM_SURFACE, texture->henge_surface, alpha);
+        return true;
+    }
+    pixman_region32_t region = hm_visible(dst, options->clip);
+    const pixman_box32_t shown = *pixman_region32_extents(&region);
+    pixman_region32_fini(&region);
+    if (shown.x1 >= shown.x2 || shown.y1 >= shown.y2) return true;
+    /* Scaling reads the neighbours of the pixels it shows. */
+    double ax = from.x + from.column[0] * shown.x1 + from.row[0] * shown.y1, bx = from.x + from.column[0] * shown.x2 + from.row[0] * shown.y2;
+    double ay = from.y + from.column[1] * shown.x1 + from.row[1] * shown.y1, by = from.y + from.column[1] * shown.x2 + from.row[1] * shown.y2;
+    struct wlr_box part = { .x = floor(fmin(ax, bx)) - 1, .y = floor(fmin(ay, by)) - 1 };
+    part.width = ceil(fmax(ax, bx)) + 1 - part.x;
+    part.height = ceil(fmax(ay, by)) + 1 - part.y;
+    /* Pointers, icons and labels are cheaper to send than to keep. */
+    int kept = exact && !texture->henge_image && w * h < 16384 ? -1 : hm_image(texture, &part);
+    if (kept >= 0) hm_draw_image(dst, from, options->clip, flags | HM_IMAGE, kept, alpha);
+    else if (exact) hm_draw(dst, options->clip, flags & ~HM_NEAREST, 0, alpha, image, src->x, src->y);
+    else return false;
     return true;
 }
 

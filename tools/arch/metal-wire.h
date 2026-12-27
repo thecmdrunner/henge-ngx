@@ -28,8 +28,35 @@
    pixels. The first row's padding carries this tag. Slot imports and
    readback only accept live IDs registered by the native Vulkan device. */
 #define HM_SURFACE_ENABLE 20u
+#define HM_ANY_SIZE 0x484d0002u /* HM_MAGIC limits tags to HM_WIDTH x HM_HEIGHT. */
 #define HM_SURFACE_REG 32u
 #define HM_SURFACE_READ 44u
+/* Images keep a window's pixels on the host, so only what a program changed
+   is sent and moving a window sends nothing. The guest picks the numbers and
+   stays within the budget. HM_SURFACE draws a client's own texture without a
+   copy. The guest holds a texture from its first commit, and before the
+   client may reuse it writes HM_SURFACE_DONE until that reads 1. */
+#define HM_IMAGE 32u
+#define HM_SURFACE 64u
+#define HM_NEAREST 128u
+#define HM_DEFINE 256u /* width by height pixels for image bgra, or none to free it */
+#define HM_UPLOAD 512u /* pixels at offset into image bgra */
+#define HM_IMAGES 96u
+#define HM_IMAGE_AXIS 4096u
+#define HM_IMAGE_BYTES (256u << 20)
+#define HM_FEATURES 64u
+#define HM_HAS_IMAGES 1u
+#define HM_HAS_REFRESH 2u
+#define HM_SURFACE_DONE 68u
+/* Frames follow the screen. Write the microseconds a frame took, at least 1,
+   to ask for an interrupt at the next refresh, and 0 to acknowledge it.
+   Reads 1 while one is waiting. */
+#define HM_REFRESH 72u
+#define HM_REFRESH_PERIOD 76u /* nanoseconds */
+#define HM_REFRESH_AGE 88u /* nanoseconds since the refresh */
+#define HM_LOST 92u /* Reads 1 once when the GPU dropped work. Draw and send everything again. */
+#define HM_SURFACE_HOLD 84u
+#define HM_SURFACE_ROW 80u /* First row of the next HM_SURFACE_READ. */
 /* Viewports are in logical pixels. Both registers acknowledge the value
    read to arm the next resize interrupt. Old compositors see a normal
    1x viewport. HM_OUTPUT always describes the physical render target. */
@@ -60,6 +87,14 @@ _Static_assert(sizeof(struct hm_surface) == 16, "Wayland surface tag");
 struct hm_draw {
     uint32_t x, y, width, height;
     uint32_t offset, flags, bgra, alpha;
+};
+
+/* Where an image draw takes its pixels: the position in the image of the
+   output's corner, and how it moves with each output column and row. The
+   draw's offset points here. */
+struct hm_source {
+    float x, y;
+    float column[2], row[2];
 };
 
 struct hm_packet {

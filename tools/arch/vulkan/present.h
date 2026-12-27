@@ -1,5 +1,6 @@
 /* Window system integration stays in the guest. The app supplies an
    ordinary wl_surface or XID. No display server address crosses the VM. */
+#include <poll.h>
 #include <X11/Xlib-xcb.h>
 #include <xcb/shm.h>
 #include <wayland-client.h>
@@ -148,6 +149,7 @@ typedef struct {
     xcb_shm_seg_t segment;
     uint8_t depth;
     uint64_t last;
+    struct wl_callback *shown; /* the compositor has not drawn the last frame yet */
     bool fifo, alpha, direct;
 } Swapchain;
 
@@ -175,6 +177,25 @@ static void bind_shm(void *data, struct wl_registry *registry, uint32_t name, co
 }
 static void remove_global(void *data, struct wl_registry *registry, uint32_t name) {}
 static void buffer_released(void *data, struct wl_buffer *buffer) { ((Frame *)data)->busy = false; }
+
+static void frame_shown(void *data, struct wl_callback *callback, uint32_t time) {
+    wl_callback_destroy(callback);
+    ((Swapchain *)data)->shown = NULL;
+}
+/* Sleeps until the compositor says something, or for NS nanoseconds. */
+static bool wait_events(Swapchain *sc, uint64_t ns) {
+    struct wl_display *display = sc->window.display;
+    if (wl_display_prepare_read_queue(display, sc->events) < 0)
+        return wl_display_dispatch_queue_pending(display, sc->events) >= 0;
+    wl_display_flush(display);
+    struct pollfd p = {.fd=wl_display_get_fd(display), .events=POLLIN};
+    struct timespec time = {.tv_sec=ns / 1000000000, .tv_nsec=ns % 1000000000};
+    int n = ppoll(&p, 1, &time, NULL);
+    if (n <= 0) wl_display_cancel_read(display);
+    else if (wl_display_read_events(display) < 0) return false;
+    if (n < 0 && errno != EINTR) return false;
+    return wl_display_dispatch_queue_pending(display, sc->events) >= 0;
+}
 
 static bool wayland_buffers(Swapchain *sc, int fd) {
     static const struct wl_registry_listener registry_listener = {bind_shm, remove_global};
@@ -252,6 +273,9 @@ static VkResult allocate(Swapchain *sc, const VkMemoryRequirements *req, bool ma
 static void gDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks *allocator) {
     Swapchain *sc = (void *)swapchain;
     if (!sc) return;
+    /* The compositor keeps the last frame's texture once it has seen the commit. */
+    if (sc->direct && sc->events) wl_display_roundtrip_queue(sc->window.display, sc->events);
+    if (sc->shown) wl_callback_destroy(sc->shown);
     if (sc->pool) gDestroyCommandPool(device, sc->pool, NULL);
     if (sc->fence) gDestroyFence(device, sc->fence, NULL);
     if (sc->mapped) gUnmapMemory(device, sc->memory);
@@ -279,7 +303,7 @@ static VkResult init_swapchain(Swapchain *sc, const VkSwapchainCreateInfoKHR *in
     if (!sc->queue) return VK_ERROR_SURFACE_LOST_KHR;
     const char *metal = getenv("HENGE_METAL");
     sc->direct = sc->window.display && metal && !strcmp(metal, "1") && !getenv("HENGE_VK_COPY") &&
-        sc->size.width <= HM_WIDTH && sc->size.height >= 2 && sc->size.height <= HM_HEIGHT;
+        sc->size.height >= 2;
     VkMemoryRequirements req;
     VkImageCreateInfo image = {.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType=VK_IMAGE_TYPE_2D,
         .format=info->imageFormat,.extent={sc->size.width, sc->size.height, 1},.mipLevels=1,.arrayLayers=1,
@@ -368,10 +392,11 @@ static VkResult gAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, 
             return VK_SUCCESS;
         }
         if (!timeout) return VK_NOT_READY;
-        if (monotonic() - start >= timeout) return VK_TIMEOUT;
-        if (sc->events && wl_display_roundtrip_queue(sc->window.display, sc->events) < 0)
+        uint64_t spent = monotonic() - start;
+        if (spent >= timeout) return VK_TIMEOUT;
+        if (!sc->events) usleep(1000);
+        else if (!wait_events(sc, timeout - spent < 100000000 ? timeout - spent : 100000000))
             return VK_ERROR_SURFACE_LOST_KHR;
-        usleep(1000);
     }
 }
 static VkResult gAcquireNextImage2KHR(VkDevice device, const VkAcquireNextImageInfoKHR *info, uint32_t *index) {
@@ -442,14 +467,19 @@ static VkResult present_one(VkQueue queue, Swapchain *sc, uint32_t index, uint32
     TRY(gQueueSubmit(queue, 1, &submit, sc->fence));
     TRY(gWaitForFences(d, 1, &sc->fence, VK_TRUE, UINT64_MAX));
     f->acquired = false;
-    /* Bound the default FIFO path when the desktop has no physical vblank. */
-    if (sc->fifo) {
-        uint64_t now = monotonic();
-        if (now - sc->last < 16666667) {
-            struct timespec delay = {.tv_nsec=(long)(16666667 - (now-sc->last))};
+    if (sc->fifo && sc->events) {
+        /* One frame for each the compositor draws, at the screen's own pace.
+           It draws nothing of a hidden window, which gets ten a second. */
+        uint64_t now = monotonic(), end = now + 100000000;
+        for (; sc->shown && now < end; now = monotonic())
+            if (!wait_events(sc, end - now)) return VK_ERROR_SURFACE_LOST_KHR;
+    } else if (sc->fifo) {
+        uint64_t now = monotonic(), next = sc->last + 16666667;
+        if (now < next) {
+            struct timespec delay = {.tv_nsec=(long)(next - now)};
             nanosleep(&delay, NULL);
         }
-        sc->last = monotonic();
+        sc->last = now < next + 16666667 ? next : now;
     }
     if (sc->window.xcb) return xcb_present(sc, index);
     uint8_t *pixels = sc->pixels + sc->length * index;
@@ -462,6 +492,16 @@ static VkResult present_one(VkQueue queue, Swapchain *sc, uint32_t index, uint32
     f->busy = true;
     wl_surface_attach(sc->window.surface, f->wl, 0, 0);
     wl_surface_damage(sc->window.surface, 0, 0, INT_MAX, INT_MAX);
+    if (sc->fifo && !sc->shown) {
+        static const struct wl_callback_listener listener = {frame_shown};
+        struct wl_surface *wrapper = wl_proxy_create_wrapper(sc->window.surface);
+        if (!wrapper) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        wl_proxy_set_queue((struct wl_proxy *)wrapper, sc->events);
+        sc->shown = wl_surface_frame(wrapper);
+        wl_proxy_wrapper_destroy(wrapper);
+        if (!sc->shown) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        wl_callback_add_listener(sc->shown, &listener, sc);
+    }
     wl_surface_commit(sc->window.surface);
     if (wl_display_flush(sc->window.display) < 0 && errno != EAGAIN) return VK_ERROR_SURFACE_LOST_KHR;
     return VK_SUCCESS;

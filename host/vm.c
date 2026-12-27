@@ -1466,12 +1466,17 @@ static int begin_input(int wake) {
     pthread_rwlock_rdlock(&input_lock);
     /* A key-up or lift from resigning active only clears host bookkeeping.
        Its down report was already neutralized as the guest went to sleep. */
-    if (!(wake ? hv_vm_wake_input() : atomic_load(&sleeping)) && !atomic_load(&input_stopping)) return 1;
+    if (!(wake ? hv_vm_wake_input() : atomic_load(&sleeping)) && !atomic_load(&input_stopping)) {
+        return 1;
+    }
     pthread_rwlock_unlock(&input_lock);
     return 0;
 }
 
 static void end_input(void) { pthread_rwlock_unlock(&input_lock); }
+
+/* Things follow the pointer or a finger: use all of the screen's refresh rate. */
+static void in_motion(void) { hv_wayland_input(board.wayland); }
 
 static void linux_key(uint16_t code, int down) {
     if (!code || code > 255) return;
@@ -1599,6 +1604,7 @@ static void move_now(void *ctx) {
 
 void hv_vm_mouse_move(int dx, int dy) {
     if (!begin_input(1)) return;
+    in_motion();
     hv_qos_pointer(&m);
     wake_display();
     int64_t packed = (int64_t)((uint64_t)(uint32_t)dx << 32 | (uint32_t)dy);
@@ -1695,6 +1701,7 @@ static void wheel_now(void *ctx) {
 }
 static void wheel_async(uint16_t axis, int amount) {
     if (!begin_input(1)) return;
+    in_motion();
     hv_qos_input(&m);
     wake_display();
     int64_t packed = (int64_t)((uint64_t)(uint32_t)amount << 32 | axis);
@@ -1707,6 +1714,7 @@ void hv_vm_mouse_hwheel(int dx) { wheel_async(HV_REL_HWHEEL, dx); }
 void hv_vm_scroll_step(int dx, int dy) {
     if (!begin_input(1)) return;
     HvWheelTicket ticket = hv_scroll_trace_wheel();
+    in_motion();
     hv_qos_input(&m);
     wake_display();
     /* The pointer queue orders wheel steps with clicks. Discard steps
@@ -1781,6 +1789,7 @@ static void linux_point(void *ctx) {
 
 void hv_vm_pointer_at(double x, double y) {
     if (!isfinite(x) || !isfinite(y) || !begin_input(1)) return;
+    in_motion();
     hv_qos_pointer(&m);
     wake_display();
     if (board.linux_guest) {
@@ -1804,6 +1813,7 @@ void hv_vm_touchscreen(const HvVmTouch *touches, unsigned count) {
         contacts[n++] = (HvTouchContact){t->slot, t->phase, on ? linux_axis(t->x) : 0, on ? linux_axis(t->y) : 0};
     }
     if (!n || !begin_input(pressing)) return;
+    in_motion();
     hv_qos_input(&m);
     hv_virtio_touch_report(board.touch, contacts, n);
     end_input();

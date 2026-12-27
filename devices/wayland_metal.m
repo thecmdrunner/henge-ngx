@@ -4,6 +4,11 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <QuartzCore/CADisplayLink.h>
+#endif
+#include <os/lock.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include "wayland_metal.h"
@@ -36,9 +41,27 @@ static NSString *const source =
      "    c *= float(a.w) / 255.0f;\n"
      "    if (a.y & 4u) c.a = 1.0f;\n"
      "    return c;\n"
+     "}\n"
+     "struct Source { packed_float2 origin, column, row; };\n"
+     "fragment float4 paint_image(V v [[stage_in]], const device Rect *rects [[buffer(0)]],"
+     "                            const device uchar *packet [[buffer(1)]], texture2d<float> image [[texture(0)]]) {\n"
+     "    constexpr sampler smooth(filter::linear, address::clamp_to_edge, coord::pixel);\n"
+     "    uint4 a = rects[v.index].paint;\n"
+     "    Source s = *(const device Source *)(packet + a.x);\n"
+     "    float2 p = float2(s.origin) + v.position.x * float2(s.column) + v.position.y * float2(s.row);\n"
+     "    bool exact = all(abs(float2(s.column)) + abs(float2(s.row)) == 1.0f);\n"
+     "    float4 c;\n"
+     "    if ((a.y & 128u) || exact)\n"
+     "        c = image.read(uint2(clamp(p, float2(0), float2(image.get_width(), image.get_height()) - 1)));\n"
+     "    else c = image.sample(smooth, p);\n"
+     "    if (a.y & 8u) c = c.bgra;\n"
+     "    if (a.y & 2u) c.a = 1.0f;\n"
+     "    c *= float(a.w) / 255.0f;\n"
+     "    if (a.y & 4u) c.a = 1.0f;\n"
+     "    return c;\n"
      "}\n";
 
-enum { MAX_SURFACES = 48 };
+enum { MAX_SURFACES = 63, IN_FLIGHT = 3 };
 
 /* Frame timing, on request only. One record per frame, written out as CSV:
    when the guest's first packet and its present arrived, how long the guest
@@ -60,24 +83,48 @@ struct trace {
     uint8_t *upload;
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLRenderPipelineState> pipeline;
+    id<MTLRenderPipelineState> pipeline, imagePipeline;
     id<MTLTexture> desktop;
     id<MTLBuffer> cache;
     uint32_t cached[HM_SLOTS]; /* lengths of the most recently queued uploads */
     dispatch_queue_t work;
     dispatch_semaphore_t slots;
-    _Atomic bool active, painted, failed, closing, acceptsSurfaces;
+    _Atomic bool active, painted, failed, closing, acceptsSurfaces, anySize;
+    id<MTLBuffer> staging[IN_FLIGHT]; /* copies of the guest's packets, reused so a frame allocates nothing */
+    _Atomic uint32_t stagingUsed;
+    id<MTLTexture> kept[HM_IMAGES]; /* on the work queue */
+    uint64_t keptBytes;
+    BOOL changed; /* drawn since the last present */
     id<MTLTexture> images[MAX_SURFACES];
     uint32_t tokens[MAX_SURFACES], sequence, readback;
-    uint32_t viewport, mode, capturedRows;
+    uint32_t holds[MAX_SURFACES]; /* windows of the compositor that show this client texture */
+    BOOL gone[MAX_SURFACES]; /* the client has destroyed it */
+    uint64_t lastUse[MAX_SURFACES], released; /* packets */
+    _Atomic uint64_t submitted, finished;
+    uint32_t viewport, mode, capturedRows, surfaceRow;
     void (*resizeIRQ)(void *, int);
     void *irqContext;
+    os_unfair_lock irqLock;
+    BOOL resized, armed, refreshed; /* under irqLock */
+    uint32_t period; /* nanoseconds between refreshes */
+    double refreshedAt; /* under irqLock */
+    unsigned skipped; /* refreshes since a request, while frames wait for the screen */
+    _Atomic int showing; /* frames on their way to the screen */
+    _Atomic double input; /* when a finger or pointer last moved */
+    _Atomic double slowUntil; /* frames too heavy for 120 Hz */
+    double cost; /* recent seconds of guest work for a frame, leaning to the worst */
+    _Atomic bool lost;
+    unsigned errors;
+    id pacer; /* HengePacer */
     BOOL listening;
     BOOL initialized;
     uint64_t frames, rectangles, bytes, imports, importedBytes;
     struct trace *_Atomic tracer; /* never freed while the display exists */
 }
 @property(atomic, strong) CAMetalLayer *layer;
+@end
+@interface HengeWaylandDisplay (Refresh)
+- (void)askForRefresh;
 @end
 
 @implementation HengeWaylandDisplay
@@ -110,14 +157,19 @@ struct trace {
     color.destinationRGBBlendFactor = color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     if (desc.vertexFunction && desc.fragmentFunction)
         pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
-    if (!pipeline) {
+    desc.fragmentFunction = [lib newFunctionWithName:@"paint_image"];
+    if (pipeline && desc.fragmentFunction)
+        imagePipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!imagePipeline) {
         fprintf(stderr, "henge: Wayland pipeline unavailable: %s\n", error.localizedDescription.UTF8String);
         return nil;
     }
     viewport = mode = hm_mode(HM_WIDTH, HM_HEIGHT);
     cache = [device newBufferWithLength:HM_SLOT_BYTES * HM_SLOTS options:MTLResourceStorageModePrivate];
     if (!cache || ![self allocateDesktop:mode]) return nil;
-    slots = dispatch_semaphore_create(3);
+    irqLock = OS_UNFAIR_LOCK_INIT;
+    period = NSEC_PER_SEC / 60;
+    slots = dispatch_semaphore_create(IN_FLIGHT);
     work = dispatch_queue_create("co.hartl.henge.wayland", DISPATCH_QUEUE_SERIAL);
     return self;
 }
@@ -137,7 +189,9 @@ static bool has_picture(id<MTLTexture> texture) {
     return lit > GRID * GRID / 2;
 }
 
-- (void)present:(id<MTLCommandBuffer>)cb trace:(struct frame_trace *)trace {
+/* After the desktop is on its way to the GPU: a free drawable can take a
+   refresh, and clients wait for the desktop's work to finish. */
+- (void)present:(struct frame_trace *)trace {
     CAMetalLayer *target = self.layer;
     if (!target || closing) return;
     CGSize size = CGSizeMake(desktop.width, desktop.height);
@@ -145,65 +199,161 @@ static bool has_picture(id<MTLTexture> texture) {
     double asked = trace ? CACurrentMediaTime() : 0;
     id<CAMetalDrawable> drawable = [target nextDrawable];
     if (trace) trace->drawable = CACurrentMediaTime() - asked;
-    if (!drawable || target != self.layer || drawable.texture.width != desktop.width ||
-        drawable.texture.height != desktop.height) return;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!cb || !drawable || target != self.layer || drawable.texture.width != desktop.width ||
+        drawable.texture.height != desktop.height) {
+        changed = YES; /* the next frame shows this one too */
+        return;
+    }
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     [blit copyFromTexture:desktop toTexture:drawable.texture];
     [blit endEncoding];
-    if (trace) [drawable addPresentedHandler:^(id<MTLDrawable> d) { trace->shown = d.presentedTime; }];
+    showing++;
+    [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+        self->showing--;
+        if (trace) trace->shown = d.presentedTime;
+    }];
     [cb presentDrawable:drawable];
+    [cb commit];
 }
 
-- (void)render:(id<MTLBuffer>)packet count:(uint32_t)count present:(BOOL)present slot:(int)slot
-         trace:(struct frame_trace *)trace {
-    if (closing || failed) { dispatch_semaphore_signal(slots); return; }
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    if (!cb) { failed = true; dispatch_semaphore_signal(slots); return; }
+- (id<MTLTexture>)textureFor:(const struct hm_draw *)r {
+    if (r->flags & HM_IMAGE) return kept[r->bgra];
+    unsigned i = (r->bgra & 63) - 1;
+    @synchronized (self) {
+        return i < MAX_SURFACES && tokens[i] == r->bgra ? images[i] : nil;
+    }
+}
+
+/* Kept images change before anything is drawn. The guest never replaces one
+   that an earlier rectangle of the same frame still shows. */
+- (void)update:(id<MTLBuffer>)packet count:(uint32_t)count with:(id<MTLCommandBuffer>)cb {
+    const struct hm_draw *draws = ((const struct hm_packet *)packet.contents)->draws;
+    id<MTLBlitCommandEncoder> blit = nil;
+    for (uint32_t i = 0; i < count; i++) {
+        const struct hm_draw *r = &draws[i];
+        if (!(r->flags & (HM_DEFINE | HM_UPLOAD))) continue;
+        id<MTLTexture> image = kept[r->bgra];
+        if (r->flags & HM_DEFINE) {
+            keptBytes -= 4 * image.width * image.height;
+            kept[r->bgra] = image = nil;
+            uint64_t size = 4ull * r->width * r->height;
+            if (!size || keptBytes + size > HM_IMAGE_BYTES) continue;
+            MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                width:r->width height:r->height mipmapped:NO];
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageShaderRead;
+            kept[r->bgra] = [device newTextureWithDescriptor:desc];
+            if (kept[r->bgra]) keptBytes += size;
+            continue;
+        }
+        if (!image || r->x + r->width > image.width || r->y + r->height > image.height) continue;
+        if (!blit) blit = [cb blitCommandEncoder];
+        [blit copyFromBuffer:packet sourceOffset:r->offset sourceBytesPerRow:4 * r->width
+             sourceBytesPerImage:4 * r->width * r->height sourceSize:MTLSizeMake(r->width, r->height, 1)
+                   toTexture:image destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(r->x, r->y, 0)];
+    }
+    [blit endEncoding];
+}
+
+- (void)render:(id<MTLBuffer>)packet length:(size_t)length count:(uint32_t)count present:(BOOL)present slot:(int)slot
+        number:(uint64_t)number trace:(struct frame_trace *)trace {
+    unsigned staged = 0;
+    while (staging[staged] != packet) staged++;
+    id<MTLCommandBuffer> cb = closing || failed ? nil : [queue commandBuffer];
+    if (!cb) {
+        failed = true;
+        finished = number;
+        stagingUsed &= ~(1u << staged);
+        dispatch_semaphore_signal(slots);
+        return;
+    }
     if (slot >= 0) {
         /* Serial command buffers order a replacement after any draws
            still sampling the old slot, without a CPU/GPU wait. */
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        [blit copyFromBuffer:packet sourceOffset:0 toBuffer:cache destinationOffset:slot * HM_SLOT_BYTES size:packet.length];
+        [blit copyFromBuffer:packet sourceOffset:0 toBuffer:cache destinationOffset:slot * HM_SLOT_BYTES size:length];
         [blit endEncoding];
-        bytes += packet.length;
+        bytes += length;
     } else if (count) {
+        [self update:packet count:count with:cb];
+        const struct hm_draw *draws = ((const struct hm_packet *)packet.contents)->draws;
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = desktop;
         pass.colorAttachments[0].loadAction = initialized ? MTLLoadActionLoad : MTLLoadActionClear;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-        id<MTLRenderCommandEncoder> encoder = [cb renderCommandEncoderWithDescriptor:pass];
-        float size[2] = {(float)desktop.width, (float)desktop.height};
-        [encoder setRenderPipelineState:pipeline];
-        [encoder setVertexBuffer:packet offset:offsetof(struct hm_packet, draws) atIndex:0];
-        [encoder setVertexBytes:size length:sizeof size atIndex:1];
-        [encoder setFragmentBuffer:packet offset:offsetof(struct hm_packet, draws) atIndex:0];
-        [encoder setFragmentBuffer:packet offset:0 atIndex:1];
-        [encoder setFragmentBuffer:cache offset:0 atIndex:2];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:count];
+        id<MTLRenderCommandEncoder> encoder = nil;
+        id<MTLTexture> bound = nil;
+        for (uint32_t i = 0, end; i < count; i = end) {
+            end = i + 1;
+            uint32_t kind = draws[i].flags & (HM_DEFINE | HM_UPLOAD | HM_IMAGE | HM_SURFACE);
+            if (kind & (HM_DEFINE | HM_UPLOAD)) continue;
+            id<MTLTexture> image = kind ? [self textureFor:&draws[i]] : nil;
+            if (kind && !image) continue;
+            /* One instanced draw for each run of rectangles from the same place. */
+            while (end < count && (draws[end].flags & (HM_DEFINE | HM_UPLOAD | HM_IMAGE | HM_SURFACE)) == kind &&
+                   (!kind || draws[end].bgra == draws[i].bgra)) end++;
+            if (!encoder) {
+                encoder = [cb renderCommandEncoderWithDescriptor:pass];
+                float size[2] = {(float)desktop.width, (float)desktop.height};
+                [encoder setVertexBuffer:packet offset:offsetof(struct hm_packet, draws) atIndex:0];
+                [encoder setVertexBytes:size length:sizeof size atIndex:1];
+                [encoder setFragmentBuffer:packet offset:offsetof(struct hm_packet, draws) atIndex:0];
+                [encoder setFragmentBuffer:packet offset:0 atIndex:1];
+                [encoder setFragmentBuffer:cache offset:0 atIndex:2];
+            }
+            if (i == 0 || image != bound || !kind) [encoder setRenderPipelineState:kind ? imagePipeline : pipeline];
+            if (image && image != bound) [encoder setFragmentTexture:image atIndex:0];
+            bound = image;
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4
+                      instanceCount:end - i baseInstance:i];
+            changed = YES;
+        }
         [encoder endEncoding];
-        initialized = YES;
-        bytes += packet.length;
+        if (encoder) initialized = YES;
+        bytes += length;
         rectangles += count;
     }
-    if (present && initialized) {
-        if (!frames++) fprintf(stderr, "henge: Wayland composed on Metal (%zux%zu)\n",
-                               (size_t)desktop.width, (size_t)desktop.height);
-        active = true;
-        [self present:cb trace:trace];
-    }
+    if (present && !changed) present = NO; /* A frame without damage leaves the screen as it is. */
+    if (present) changed = NO;
     if (trace) trace->encoded = CACurrentMediaTime();
     id<MTLTexture> shown = present && initialized && !painted ? desktop : nil;
     [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
         if (trace) trace->done = CACurrentMediaTime();
         if (shown && has_picture(shown)) self->painted = true;
-        if (buffer.status == MTLCommandBufferStatusError) {
-            fprintf(stderr, "henge: Wayland Metal error: %s\n", buffer.error.localizedDescription.UTF8String);
-            self->failed = true;
-        }
+        if (buffer.status == MTLCommandBufferStatusError) [self dropped:buffer.error];
+        else self->errors = 0;
+        if (buffer.GPUEndTime - buffer.GPUStartTime > 0.007) self->slowUntil = CACurrentMediaTime() + 1;
+        self->finished = number;
+        self->stagingUsed &= ~(1u << staged);
         dispatch_semaphore_signal(self->slots);
     }];
     [cb commit];
+    if (present && initialized) {
+        if (!frames++) fprintf(stderr, "henge: Wayland composed on Metal (%zux%zu)\n",
+                               (size_t)desktop.width, (size_t)desktop.height);
+        active = true;
+        [self present:trace];
+    }
+}
+
+/* iPadOS refuses work from an app in the background. The guest draws
+   everything again at the next refresh, once there is one. */
+- (void)dropped:(NSError *)error {
+    fprintf(stderr, "henge: Wayland Metal error: %s\n", error.localizedDescription.UTF8String);
+    if (error.code == MTLCommandBufferErrorAccessRevoked || ++errors > 100) { failed = true; return; }
+    lost = true;
+    [self askForRefresh];
+}
+
+/* Call with the display locked. */
+- (void)dropSurface:(unsigned)i {
+    images[i] = nil;
+    tokens[i] = 0;
+    holds[i] = 0;
+    gone[i] = NO;
+    lastUse[i] = 0;
 }
 @end
 
@@ -224,9 +374,13 @@ uint32_t hv_wayland_share_texture(HvWayland *display, void *texture) {
     id<MTLTexture> t = (__bridge id<MTLTexture>)texture;
     if (!d || !d->acceptsSurfaces || d->failed || d->closing || !t ||
         t.device != d->device || t.textureType != MTLTextureType2D || t.sampleCount != 1 ||
-        t.width > HM_WIDTH || t.height > HM_HEIGHT || t.framebufferOnly ||
+        t.width > (d->anySize ? HM_IMAGE_AXIS : HM_WIDTH) || t.height > (d->anySize ? HM_IMAGE_AXIS : HM_HEIGHT) ||
+        t.framebufferOnly || !(t.usage & MTLTextureUsageShaderRead) ||
         (t.pixelFormat != MTLPixelFormatBGRA8Unorm && t.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB))
         return 0;
+    /* Pixels pass through as they are, like those of any other window. */
+    if (t.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB) t = [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+    if (!t) return 0;
     @synchronized (d) {
         for (unsigned i = 0; i < MAX_SURFACES; ++i) {
             if (d->images[i]) continue;
@@ -244,8 +398,9 @@ void hv_wayland_unshare_texture(HvWayland *display, uint32_t token) {
     if (!d || i >= MAX_SURFACES) return;
     @synchronized (d) {
         if (d->tokens[i] != token) return;
-        d->images[i] = nil;
-        d->tokens[i] = 0;
+        /* A window on the screen keeps its last frame until it has another. */
+        if (d->holds[i]) d->gone[i] = YES;
+        else [d dropSurface:i];
     }
 }
 
@@ -262,16 +417,19 @@ static uint32_t import_texture(HengeWaylandDisplay *d, uint32_t token, unsigned 
     dispatch_sync(d->work, ^{
         @autoreleasepool {
             if (d->closing || d->failed) return;
-            NSUInteger row = 4 * t.width, len = row * t.height;
             bool readback = slot == HM_SLOTS;
+            NSUInteger row = 4 * t.width, first = readback ? d->surfaceRow : 0;
+            if (first >= t.height || (!readback && (t.width > HM_WIDTH || t.height > HM_HEIGHT))) return;
+            NSUInteger rows = readback ? MIN(t.height - first, hm_packet_rows((uint32_t)t.width)) : t.height;
+            NSUInteger len = row * rows;
             id<MTLBuffer> target = readback ?
                 [d->device newBufferWithLength:len options:MTLResourceStorageModeShared] : d->cache;
             if (!target) return;
             id<MTLCommandBuffer> cb = [d->queue commandBuffer];
             id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
             if (!blit) return;
-            [blit copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                  sourceSize:MTLSizeMake(t.width,t.height,1) toBuffer:target
+            [blit copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,first,0)
+                  sourceSize:MTLSizeMake(t.width,rows,1) toBuffer:target
                   destinationOffset:readback ? 0 : slot * HM_SLOT_BYTES
                   destinationBytesPerRow:row destinationBytesPerImage:len];
             [blit endEncoding];
@@ -290,6 +448,188 @@ static uint32_t import_texture(HengeWaylandDisplay *d, uint32_t token, unsigned 
     return result;
 }
 
+/* The compositor shows a client's texture from here to its release. */
+static void hold_surface(HengeWaylandDisplay *d, uint32_t token) {
+    unsigned i = (token & 63) - 1;
+    if (i >= MAX_SURFACES) return;
+    @synchronized (d) {
+        if (d->tokens[i] == token) d->holds[i]++;
+    }
+}
+
+/* wl_buffer.release lets the client draw into its texture again. The guest
+   asks until the last packet that read it has left the GPU, almost always
+   once. Never wait here: this register holds up the VM's other devices. */
+static void release_surface(HengeWaylandDisplay *d, uint32_t token) {
+    unsigned i = (token & 63) - 1;
+    d->released = 0;
+    if (i >= MAX_SURFACES) return;
+    @synchronized (d) {
+        if (d->tokens[i] != token) return;
+        d->released = d->lastUse[i];
+        if (d->holds[i] && !--d->holds[i] && d->gone[i]) [d dropSurface:i];
+    }
+}
+
+/* Numbered when the guest sends a packet, not when it is encoded. */
+static void use_surfaces(HengeWaylandDisplay *d, const struct hm_packet *packet, uint64_t number) {
+    for (uint32_t n = 0; n < packet->count; n++) {
+        if (!(packet->draws[n].flags & HM_SURFACE)) continue;
+        uint32_t token = packet->draws[n].bgra;
+        unsigned i = (token & 63) - 1;
+        @synchronized (d) {
+            if (i < MAX_SURFACES && d->tokens[i] == token) d->lastUse[i] = number;
+        }
+    }
+}
+
+/* A new size and a screen refresh share the display's one interrupt. */
+static void update_irq(HengeWaylandDisplay *d, int resized, int armed, int refreshed) {
+    os_unfair_lock_lock(&d->irqLock);
+    if (resized >= 0) d->resized = resized;
+    if (armed >= 0) d->armed = armed;
+    if (refreshed >= 0) d->refreshed = refreshed;
+    if (d->resizeIRQ) d->resizeIRQ(d->irqContext, d->resized || d->refreshed);
+    os_unfair_lock_unlock(&d->irqLock);
+}
+
+/* The screen refreshed. Returns whether a frame was waiting for it. */
+static bool refresh(HengeWaylandDisplay *d, double period, double when) {
+    if (period > 0) d->period = (uint32_t)(period * 1e9);
+    os_unfair_lock_lock(&d->irqLock);
+    bool armed = d->armed;
+    /* Two frames in line for the screen would stay two, and lag behind the
+       finger, for as long as it moves. Sit one out. */
+    if (armed && (d->showing < 2 || ++d->skipped > 3)) {
+        d->skipped = 0;
+        d->armed = NO;
+        d->refreshed = YES;
+        d->refreshedAt = when;
+        if (d->resizeIRQ) d->resizeIRQ(d->irqContext, 1);
+    }
+    os_unfair_lock_unlock(&d->irqLock);
+    return armed;
+}
+
+/* Tells the guest when the screen refreshes, while it has frames to show.
+   What someone moves follows a 120 Hz screen, if its frames fit. Everything
+   else gets an even 60. A still desktop stops the clock. */
+@interface HengePacer : NSObject {
+@public
+    __weak HengeWaylandDisplay *display;
+    _Atomic bool running;
+    double used;
+    int rate;
+#if TARGET_OS_IPHONE
+    CADisplayLink *link;
+    CFRunLoopRef loop;
+#else
+    dispatch_queue_t clock;
+    dispatch_source_t timer;
+#endif
+}
+@end
+@implementation HengePacer
+- (instancetype)initWithDisplay:(HengeWaylandDisplay *)d {
+    if (!(self = [super init])) return nil;
+    display = d;
+#if TARGET_OS_IPHONE
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        self->link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+        self->link.paused = YES;
+        [self->link addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
+        self->loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+        dispatch_semaphore_signal(ready);
+        CFRunLoopRun(); /* until the link, its only source, is gone */
+    }];
+    thread.name = @"henge screen refresh";
+    thread.qualityOfService = NSQualityOfServiceUserInteractive;
+    [thread start];
+    dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+#else
+    dispatch_queue_attr_t high = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+    clock = dispatch_queue_create("co.hartl.henge.refresh", high);
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, clock);
+    __weak HengePacer *me = self;
+    dispatch_source_set_event_handler(timer, ^{ [me tick]; });
+    dispatch_source_set_timer(timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+    dispatch_activate(timer);
+#endif
+    return self;
+}
+
+- (void)setRate:(int)hz {
+    if (rate == hz) return;
+    rate = hz;
+#if TARGET_OS_IPHONE
+    if (hz) link.preferredFrameRateRange = hz > 60 ? CAFrameRateRangeMake(80, 120, 120) : CAFrameRateRangeMake(60, 60, 60);
+    link.paused = !hz;
+#else
+    uint64_t step = hz ? NSEC_PER_SEC / hz : DISPATCH_TIME_FOREVER;
+    dispatch_source_set_timer(timer, hz ? dispatch_time(DISPATCH_TIME_NOW, step) : DISPATCH_TIME_FOREVER, step, 0);
+#endif
+}
+
+- (int)wanted {
+    HengeWaylandDisplay *d = display;
+    double now = CACurrentMediaTime();
+    return d && now > d->slowUntil && now - d->input < (rate > 60 ? 1 : 0.25) ? 120 : 60;
+}
+
+- (void)tick {
+    HengeWaylandDisplay *d = display;
+    if (!d || !rate) return;
+    double now = CACurrentMediaTime();
+#if TARGET_OS_IPHONE
+    double step = link.targetTimestamp - link.timestamp, when = link.timestamp;
+#else
+    double step = 1.0 / rate, when = now;
+#endif
+    if (refresh(d, step, when)) used = now;
+    if (now - used < 0.1) { [self setRate:[self wanted]]; return; }
+    [self setRate:0];
+    running = false;
+    os_unfair_lock_lock(&d->irqLock);
+    bool armed = d->armed; /* asked for between the check and the pause */
+    os_unfair_lock_unlock(&d->irqLock);
+    if (armed) [self resume];
+}
+
+- (void)resume {
+    if (atomic_exchange(&running, true)) return;
+    dispatch_block_t go = ^{
+        self->used = CACurrentMediaTime();
+        [self setRate:[self wanted]];
+    };
+#if TARGET_OS_IPHONE
+    CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, go);
+    CFRunLoopWakeUp(loop);
+#else
+    dispatch_async(clock, go);
+#endif
+}
+
+- (void)stop {
+#if TARGET_OS_IPHONE
+    CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{ [self->link invalidate]; CFRunLoopStop(self->loop); });
+    CFRunLoopWakeUp(loop);
+#else
+    dispatch_source_cancel(timer);
+#endif
+}
+@end
+
+@implementation HengeWaylandDisplay (Refresh)
+- (void)askForRefresh {
+    update_irq(self, -1, 1, 0);
+    @synchronized (self) {
+        if (!pacer) pacer = [[HengePacer alloc] initWithDisplay:self];
+    }
+    [(HengePacer *)pacer resume];
+}
+@end
+
 void hv_wayland_set_resize_irq(HvWayland *display, void (*irq)(void *, int), void *context) {
     HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
     if (!d) return;
@@ -301,9 +641,11 @@ void hv_wayland_resize(HvWayland *display, uint32_t width, uint32_t height, uint
     HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
     if (!d || !hm_valid_viewport(width, height) || (scale != 1 && scale != 2)) return;
     uint32_t viewport = hm_mode(width, height) | (scale == 2 ? HM_RETINA : 0);
-    if (d->viewport == viewport) return;
+    os_unfair_lock_lock(&d->irqLock);
+    bool changed = d->viewport != viewport;
     d->viewport = viewport;
-    if (d->listening && d->resizeIRQ) d->resizeIRQ(d->irqContext, 1);
+    os_unfair_lock_unlock(&d->irqLock);
+    if (changed && d->listening) update_irq(d, 1, -1, -1);
 }
 
 static uint32_t snapshot_rows(HengeWaylandDisplay *d, uint8_t *bgra, size_t bytes, uint32_t y,
@@ -322,7 +664,13 @@ uint64_t hv_wayland_read(void *opaque, uint64_t off, unsigned size) {
     if (off == HM_SCALED_VIEWPORT) return d->viewport;
     if (off == HM_CAPTURE_ROW) return d->capturedRows;
     if (off == HM_OUTPUT) return d->mode;
+    if (off == HM_FEATURES) return HM_HAS_IMAGES | HM_HAS_REFRESH;
+    if (off == HM_REFRESH) return d->refreshed;
+    if (off == HM_REFRESH_PERIOD) return d->period;
+    if (off == HM_REFRESH_AGE) return (uint32_t)(MIN(1, MAX(0, CACurrentMediaTime() - d->refreshedAt)) * 1e9);
+    if (off == HM_LOST) return atomic_exchange(&d->lost, false);
     if (off == HM_SURFACE_READ) return d->readback;
+    if (off == HM_SURFACE_DONE) return d->finished >= d->released;
     if (off >= HM_SURFACE_REG && off < HM_SURFACE_READ && !(off & 3))
         return d->cached[(off - HM_SURFACE_REG) / 4];
     return off == 0 ? HM_MAGIC : 0;
@@ -336,9 +684,25 @@ static bool valid_packet(const struct hm_packet *packet, size_t length, const ui
     const uint32_t width = mode >> 16, height = mode & 0xffff;
     for (uint32_t i = 0; i < packet->count; i++) {
         const struct hm_draw *r = &packet->draws[i];
+        if (r->flags & (HM_DEFINE | HM_UPLOAD)) {
+            bool define = r->flags & HM_DEFINE;
+            if (r->bgra >= HM_IMAGES || r->flags & (r->flags - 1) || r->width > HM_IMAGE_AXIS || r->height > HM_IMAGE_AXIS ||
+                (!define && (!r->width || !r->height || r->x > HM_IMAGE_AXIS || r->y > HM_IMAGE_AXIS ||
+                             (r->offset & 3) || r->offset < sizeof(*packet) || r->offset > length ||
+                             4 * r->width * r->height > length - r->offset))) return false;
+            continue;
+        }
         if (!r->width || r->width > width || r->x > width - r->width ||
             !r->height || r->height > height || r->y > height - r->height ||
-            r->alpha > 255 || (r->flags & ~(HM_SOLID | HM_OPAQUE | HM_COPY | HM_SWAP_RB | HM_CACHED))) return false;
+            r->alpha > 255) return false;
+        if (r->flags & (HM_IMAGE | HM_SURFACE)) {
+            if ((r->flags & ~(HM_IMAGE | HM_SURFACE | HM_OPAQUE | HM_COPY | HM_SWAP_RB | HM_NEAREST)) ||
+                (r->flags & HM_IMAGE && (r->flags & HM_SURFACE || r->bgra >= HM_IMAGES)) ||
+                (r->offset & 3) || r->offset < sizeof(*packet) || r->offset > length ||
+                length - r->offset < sizeof(struct hm_source)) return false;
+            continue;
+        }
+        if (r->flags & ~(HM_SOLID | HM_OPAQUE | HM_COPY | HM_SWAP_RB | HM_CACHED)) return false;
         if (r->flags & HM_CACHED) {
             uint32_t slot = r->offset / HM_SLOT_BYTES, start = r->offset % HM_SLOT_BYTES;
             uint32_t stride = r->bgra;
@@ -357,19 +721,53 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
     HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)opaque;
     if (!d || d->closing || size != 4) return;
     if (off == 4) {
-        d->acceptsSurfaces = false;
+        d->acceptsSurfaces = d->anySize = false;
         d->listening = NO;
         d->capturedRows = 0;
-        if (d->resizeIRQ) d->resizeIRQ(d->irqContext, 0);
+        update_irq(d, 0, 0, 0);
         memset(d->cached, 0, sizeof d->cached);
-        dispatch_async(d->work, ^{ d->active = d->painted = false; d->initialized = NO; });
+        @synchronized (d) {
+            for (unsigned i = 0; i < MAX_SURFACES; i++) {
+                d->holds[i] = 0;
+                if (d->gone[i]) [d dropSurface:i];
+            }
+        }
+        dispatch_async(d->work, ^{
+            d->active = d->painted = false;
+            d->initialized = d->changed = NO;
+            for (unsigned i = 0; i < HM_IMAGES; i++) d->kept[i] = nil;
+            d->keptBytes = 0;
+        });
         return;
     }
     if (d->failed || (off & 3)) return;
     if (off == HM_VIEWPORT || off == HM_SCALED_VIEWPORT) {
         d->listening = value != 0;
+        os_unfair_lock_lock(&d->irqLock);
         uint32_t expected = off == HM_VIEWPORT ? d->viewport & ~HM_RETINA : d->viewport;
-        if (d->resizeIRQ) d->resizeIRQ(d->irqContext, d->listening && value != expected);
+        d->resized = d->listening && value != expected;
+        if (d->resizeIRQ) d->resizeIRQ(d->irqContext, d->resized || d->refreshed);
+        os_unfair_lock_unlock(&d->irqLock);
+        return;
+    }
+    if (off == HM_REFRESH) {
+        if (!value) { update_irq(d, -1, -1, 0); return; }
+        double work = value / 1e6;
+        d->cost = MAX(work, 0.9 * d->cost + 0.1 * work);
+        if (d->cost > 0.006) d->slowUntil = CACurrentMediaTime() + 1;
+        [d askForRefresh];
+        return;
+    }
+    if (off == HM_SURFACE_ROW) {
+        d->surfaceRow = (uint32_t)value;
+        return;
+    }
+    if (off == HM_SURFACE_HOLD) {
+        hold_surface(d, (uint32_t)value);
+        return;
+    }
+    if (off == HM_SURFACE_DONE) {
+        release_surface(d, (uint32_t)value);
         return;
     }
     if (off == HM_CAPTURE_ROW) {
@@ -394,7 +792,8 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
         return;
     }
     if (off == HM_SURFACE_ENABLE) {
-        d->acceptsSurfaces = value == HM_MAGIC;
+        d->anySize = value == HM_ANY_SIZE;
+        d->acceptsSurfaces = value == HM_MAGIC || value == HM_ANY_SIZE;
         return;
     }
     if (off >= HM_SURFACE_REG && off <= HM_SURFACE_READ) {
@@ -427,14 +826,22 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
             return;
         }
         const uint8_t *start = d->upload + (slot >= 0 ? sizeof(struct hm_packet) : 0);
-        id<MTLBuffer> data = [d->device newBufferWithBytes:start length:length options:MTLResourceStorageModeShared];
+        /* The semaphore leaves at least one free. Only this thread takes them. */
+        unsigned staged = (unsigned)__builtin_ctz(~d->stagingUsed);
+        if (!d->staging[staged])
+            d->staging[staged] = [d->device newBufferWithLength:HM_CAPACITY options:MTLResourceStorageModeShared];
+        id<MTLBuffer> data = d->staging[staged];
+        if (data) memcpy(data.contents, start, length);
         if (!data || (slot < 0 && !valid_packet(data.contents, length, d->cached, d->mode))) {
             if (!data) d->failed = true;
             dispatch_semaphore_signal(d->slots);
             return;
         }
+        d->stagingUsed |= 1u << staged;
         if (slot >= 0) d->cached[slot] = (uint32_t)length;
         uint32_t count = slot >= 0 ? 0 : ((const struct hm_packet *)data.contents)->count;
+        uint64_t number = ++d->submitted;
+        if (count) use_surfaces(d, data.contents, number);
         struct frame_trace *frame = NULL;
         if (t) {
             if (!t->open.first) t->open.first = began;
@@ -453,9 +860,14 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
             }
         }
         dispatch_async(d->work, ^{
-            @autoreleasepool { [d render:data count:count present:(value & HM_PRESENT) != 0 slot:slot trace:frame]; }
+            @autoreleasepool { [d render:data length:length count:count present:(value & HM_PRESENT) != 0 slot:slot number:number trace:frame]; }
         });
     }
+}
+
+void hv_wayland_input(HvWayland *display) {
+    HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
+    if (d) d->input = CACurrentMediaTime();
 }
 
 /* NULL starts a recording, a path ends it. Under the MMIO callbacks' lock. */
@@ -503,9 +915,7 @@ void hv_wayland_set_layer(HvWayland *display, void *layer) {
     if (target) dispatch_async(d->work, ^{
         @autoreleasepool {
             if (!d->active || !d->initialized || d.layer != target) return;
-            id<MTLCommandBuffer> cb = [d->queue commandBuffer];
-            [d present:cb trace:NULL];
-            [cb commit];
+            [d present:NULL];
         }
     });
 }
@@ -558,6 +968,7 @@ void hv_wayland_destroy(HvWayland *display) {
     if (!display) return;
     HengeWaylandDisplay *d = (__bridge_transfer HengeWaylandDisplay *)display;
     d->closing = true;
+    [(HengePacer *)d->pacer stop];
     d.layer = nil;
     hv_wayland_drain(display);
     fprintf(stderr, "henge: Wayland Metal %llu frames, %llu rectangles, %llu bytes uploaded\n",

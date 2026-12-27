@@ -21,6 +21,13 @@
 +		if (!hm_valid_size(state->custom_mode.width, state->custom_mode.height)) return false;
  	}
  
+@@ -67,5 +69,5 @@
+ 	}
+ 
+-	if (output_pending_enabled(wlr_output, state)) {
++	if (output_pending_enabled(wlr_output, state) && !hm_wait(output)) {
+ 		struct wlr_output_event_present present_event = {
+ 			.commit_seq = wlr_output->commit_seq + 1,
 @@ -82,5 +84,5 @@
  static bool output_set_cursor(struct wlr_output *wlr_output,
  		struct wlr_buffer *buffer, int hotspot_x, int hotspot_y) {
@@ -34,53 +41,58 @@
 +	hm_detach(output);
  	wlr_output_finish(wlr_output);
  
-@@ -133,2 +136,3 @@
+@@ -113,5 +116,6 @@
+ static int signal_frame(void *data) {
+ 	struct wlr_headless_output *output = data;
+-	wlr_output_send_frame(&output->wlr_output);
++	if (output->waiting) hm_refreshed(output);
++	else wlr_output_send_frame(&output->wlr_output);
+ 	return 0;
+ }
+@@ -132,5 +136,6 @@
+ 	struct wlr_output_state state;
  	wlr_output_state_init(&state);
+-	wlr_output_state_set_custom_mode(&state, width, height, 0);
 +	hm_attach(output, &state, &width, &height);
- 	wlr_output_state_set_custom_mode(&state, width, height, 0);
++	wlr_output_state_set_custom_mode(&state, width, height, HM_RATE);
+ 
+ 	wlr_output_init(wlr_output, &backend->backend, &output_impl, backend->event_loop, &state);
 --- a/include/backend/headless.h
 +++ b/include/backend/headless.h
-@@ -22,4 +22,7 @@
+@@ -22,4 +22,10 @@
  
  	struct wl_event_source *frame_timer;
 +	struct wl_event_source *resize;
 +	volatile uint32_t *viewport;
 +	int display_fd;
++	bool waiting;
++	uint32_t waiting_seq;
++	unsigned refreshes;
  	int frame_delay; // ms
  };
 --- a/include/render/pixman.h
 +++ b/include/render/pixman.h
-@@ -12,4 +12,6 @@
- 	pixman_format_code_t pixman_format;
+@@ -13,4 +13,12 @@
  };
-+
-+void henge_begin_output(struct wlr_render_pass *pass, bool capture, uint32_t width, uint32_t height);
  
++struct wlr_pixman_texture;
++void henge_texture_attach(struct wlr_pixman_texture *texture, pixman_image_t *image);
++uint32_t henge_frame_time(void);
++void henge_send_again(void);
++void henge_texture_destroy(struct wlr_pixman_texture *texture);
++void henge_texture_update(struct wlr_pixman_texture *texture, const pixman_region32_t *damage);
++void henge_begin_output(struct wlr_render_pass *pass, bool capture, uint32_t width, uint32_t height);
++
  struct wlr_pixman_buffer;
-@@ -35,4 +37,5 @@
+ 
+@@ -35,4 +43,7 @@
  
  struct wlr_pixman_texture {
-+	uint64_t henge_token;
++	uint32_t henge_image; // its number on the host plus one
++	pixman_region32_t henge_damage; // not sent yet, while it has a number
++	uint32_t henge_surface; // the client's own texture, held on the host
  	struct wlr_texture wlr_texture;
  	struct wlr_pixman_renderer *renderer;
---- a/types/scene/wlr_scene.c
-+++ b/types/scene/wlr_scene.c
-@@ -17,4 +17,6 @@
- #include <wlr/util/transform.h>
- #include "render/color.h"
-+#include "render/pixman.h"
-+#include <wlr/backend/headless.h>
- #include "types/wlr_output.h"
- #include "types/wlr_scene.h"
-@@ -2530,4 +2532,8 @@
- 	}
- 
-+	if (wlr_output_is_headless(output) && wlr_renderer_is_pixman(output->renderer)) {
-+		henge_begin_output(render_pass, output->attach_render_locks > 0,
-+			resolution_width, resolution_height);
-+	}
- 	render_data.render_pass = render_pass;
- 
 --- a/render/pixman/pass.c
 +++ b/render/pixman/pass.c
 @@ -2,4 +2,5 @@
@@ -104,13 +116,12 @@
 -
  	struct wlr_fbox src_fbox;
  	wlr_render_texture_options_get_src_box(options, &src_fbox);
-@@ -62,4 +64,23 @@
- 	struct wlr_box dst_box;
+@@ -63,4 +65,23 @@
  	wlr_render_texture_options_get_dst_box(options, &dst_box);
-+
+ 
 +	pixman_image_t *original = buffer->image;
 +	if (wlr_pass == hm_output) {
-+		if (hm_texture(options, texture->image, dst_box, src_box)) {
++		if (hm_texture(options, texture->image, dst_box, &src_fbox)) {
 +			if (texture->buffer) wlr_buffer_end_data_ptr_access(texture->buffer);
 +			return;
 +		}
@@ -126,8 +137,9 @@
 +	pixman_image_t *source_image = texture->image;
 +	texture->image = hm_materialize(source_image);
 +	pixman_image_set_clip_region32(buffer->image, options->clip);
- 
++
  	pixman_image_t *mask = NULL;
+ 	float alpha = wlr_render_texture_options_get_alpha(options);
 @@ -190,4 +211,13 @@
  
  	pixman_image_set_clip_region32(buffer->image, NULL);
@@ -151,3 +163,93 @@
 +	}
  	pixman_op_t op = get_pixman_blending(options->color.a == 1 ?
  		WLR_RENDER_BLEND_MODE_NONE : options->blend_mode);
+--- a/render/pixman/renderer.c
++++ b/render/pixman/renderer.c
+@@ -83,4 +83,5 @@
+ static void texture_destroy(struct wlr_texture *wlr_texture) {
+ 	struct wlr_pixman_texture *texture = get_texture(wlr_texture);
++	henge_texture_destroy(texture);
+ 	wl_list_remove(&texture->link);
+ 	pixman_image_unref(texture->image);
+@@ -123,5 +124,39 @@
+ }
+ 
++// Swap in the client's next buffer and remember what changed in it.
++static bool texture_update_from_buffer(struct wlr_texture *wlr_texture,
++		struct wlr_buffer *buffer, const pixman_region32_t *damage) {
++	struct wlr_pixman_texture *texture = get_texture(wlr_texture);
++	void *data = NULL;
++	uint32_t drm_format;
++	size_t stride;
++	if (texture->buffer == NULL || buffer->width != (int)wlr_texture->width ||
++			buffer->height != (int)wlr_texture->height ||
++			!wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ,
++			&data, &drm_format, &stride)) {
++		return false;
++	}
++	pixman_image_t *image = NULL;
++	if (get_pixman_format_from_drm(drm_format) == texture->format) {
++		image = pixman_image_create_bits_no_clear(texture->format,
++			buffer->width, buffer->height, data, stride);
++	}
++	if (image != NULL) {
++		henge_texture_attach(texture, image);
++	}
++	wlr_buffer_end_data_ptr_access(buffer);
++	if (image == NULL) {
++		return false;
++	}
++	henge_texture_update(texture, damage);
++	pixman_image_unref(texture->image);
++	texture->image = image;
++	wlr_buffer_unlock(texture->buffer);
++	texture->buffer = wlr_buffer_lock(buffer);
++	return true;
++}
++
+ static const struct wlr_texture_impl texture_impl = {
++	.update_from_buffer = texture_update_from_buffer,
+ 	.read_pixels = texture_read_pixels,
+ 	.preferred_read_format = pixman_texture_preferred_read_format,
+@@ -253,9 +288,9 @@
+ 		return NULL;
+ 	}
+-	wlr_buffer_end_data_ptr_access(buffer);
+ 
+ 	struct wlr_pixman_texture *texture = pixman_texture_create(renderer,
+ 		drm_format, buffer->width, buffer->height);
+ 	if (texture == NULL) {
++		wlr_buffer_end_data_ptr_access(buffer);
+ 		return NULL;
+ 	}
+@@ -265,4 +300,5 @@
+ 	if (!texture->image) {
+ 		wlr_log(WLR_ERROR, "Failed to create pixman image");
++		wlr_buffer_end_data_ptr_access(buffer);
+ 		wl_list_remove(&texture->link);
+ 		free(texture);
+@@ -270,4 +306,6 @@
+ 	}
+ 
++	henge_texture_attach(texture, texture->image);
++	wlr_buffer_end_data_ptr_access(buffer);
+ 	texture->buffer = wlr_buffer_lock(buffer);
+ 
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -17,4 +17,6 @@
+ #include <wlr/util/transform.h>
+ #include "render/color.h"
++#include "render/pixman.h"
++#include <wlr/backend/headless.h>
+ #include "types/wlr_output.h"
+ #include "types/wlr_scene.h"
+@@ -2530,4 +2532,8 @@
+ 	}
+ 
++	if (wlr_output_is_headless(output) && wlr_renderer_is_pixman(output->renderer)) {
++		henge_begin_output(render_pass, output->attach_render_locks > 0,
++			resolution_width, resolution_height);
++	}
+ 	render_data.render_pass = render_pass;
+ 

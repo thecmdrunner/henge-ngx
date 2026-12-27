@@ -1,10 +1,12 @@
 /* A real off-screen render. The VM owns only the upload area. */
+#import <Metal/Metal.h>
 #include "wayland_metal.h"
 #include "../tools/arch/metal-wire.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void check(uint32_t actual, uint32_t expected) {
     if (actual != expected) {
@@ -115,6 +117,172 @@ static void test_modes(HvWayland *gpu, struct hm_packet *packet) {
     hv_wayland_set_resize_irq(gpu, NULL, NULL);
 }
 
+/* A program's window lives on the host. Only changes travel. */
+static void test_images(HvWayland *gpu, struct hm_packet *packet, uint32_t *frame, size_t bytes) {
+    enum { W = 2060, H = 1500 }; /* larger than the original protocol's cache */
+    assert(hv_wayland_read(gpu, HM_FEATURES, 4) == (HM_HAS_IMAGES | HM_HAS_REFRESH));
+    uint32_t used = sizeof *packet, rows = 600;
+    packet->count = 1;
+    packet->draws[0] = (struct hm_draw){.width = W, .height = H, .flags = HM_DEFINE, .bgra = 5};
+    hv_wayland_write(gpu, 0, used, 4);
+    for (uint32_t y = 0; y < H; y += rows) {
+        uint32_t n = H - y < rows ? H - y : rows, *px = (uint32_t *)packet->pixels;
+        packet->draws[0] = (struct hm_draw){0, y, W, n, used, HM_UPLOAD, 5, 0};
+        for (uint32_t i = 0; i < W * n; i++) px[i] = 0xff000000 | (y + i / W) << 12 | i % W;
+        hv_wayland_write(gpu, 0, used + 4 * W * n, 4);
+    }
+    /* Move it, twice, then change one pixel: the last frame shows both. */
+    struct hm_source *from = (struct hm_source *)packet->pixels;
+    for (int x = 10; x <= 20; x += 10) {
+        packet->count = 1;
+        packet->draws[0] = (struct hm_draw){x, 30, 100, 50, used, HM_IMAGE | HM_COPY, 5, 255};
+        *from = (struct hm_source){1960 - x, 1450 - 30, {1, 0}, {0, 1}};
+        hv_wayland_write(gpu, 0, HM_PRESENT | (used + sizeof *from), 4);
+    }
+    packet->count = 3;
+    packet->draws[0] = (struct hm_draw){1961, 1450, 1, 1, used + 48, HM_UPLOAD, 5, 0};
+    packet->draws[1] = (struct hm_draw){20, 30, 100, 50, used, HM_IMAGE | HM_COPY, 5, 255};
+    /* Half size, and the image's own last pixel without reading past it. */
+    packet->draws[2] = (struct hm_draw){200, 30, 50, 25, used + 24, HM_IMAGE | HM_NEAREST | HM_COPY, 5, 255};
+    memcpy(packet->pixels + 48, &(uint32_t){0xff123456}, 4);
+    memcpy(packet->pixels + 24, &(struct hm_source){1960 - 2 * 200, 1450 - 2 * 30, {2, 0}, {0, 2}}, 24);
+    hv_wayland_write(gpu, 0, HM_PRESENT | (used + 52), 4);
+    assert(!hv_wayland_snapshot(gpu, (uint8_t *)frame, bytes, NULL, NULL));
+    check(frame[30 * HM_WIDTH + 10], 0xff000000 | 1450 << 12 | 1960);
+    check(frame[30 * HM_WIDTH + 20], 0xff000000 | 1450 << 12 | 1960);
+    check(frame[30 * HM_WIDTH + 21], 0xff123456);
+    check(frame[79 * HM_WIDTH + 119], 0xff000000 | 1499 << 12 | 2059);
+    check(frame[31 * HM_WIDTH + 201], 0xff000000 | 1453 << 12 | 1963);
+    check(frame[54 * HM_WIDTH + 249], 0xff000000 | 1499 << 12 | 2059);
+
+    /* A quarter turn, flipped: output rows walk the image's columns. */
+    packet->count = 1;
+    packet->draws[0] = (struct hm_draw){300, 30, 40, 100, used, HM_IMAGE | HM_COPY, 5, 255};
+    *from = (struct hm_source){1960 - 30, 1450 - 300, {0, 1}, {1, 0}};
+    hv_wayland_write(gpu, 0, HM_PRESENT | (used + 24), 4);
+    assert(!hv_wayland_snapshot(gpu, (uint8_t *)frame, bytes, NULL, NULL));
+    check(frame[129 * HM_WIDTH + 302], 0xff000000 | 1452 << 12 | 2059);
+
+    /* Bad numbers, sizes and offsets change nothing. */
+    const struct hm_draw bad[] = {
+        {0, 0, 1, 1, used, HM_IMAGE, HM_IMAGES, 255}, {0, 0, 1, 1, used, HM_IMAGE, 6, 255},
+        {0, 0, 1, 1, used + 2, HM_IMAGE, 5, 255}, {0, 0, 1, 1, used + 32, HM_IMAGE, 5, 255},
+        {0, 0, 1, 1, used, HM_IMAGE | HM_SURFACE, 5, 255}, {0, 0, 1, 1, used, HM_SURFACE, 1, 255},
+        {0, 0, 5000, 1, 0, HM_DEFINE, 5, 0}, {0, 0, 1, 1, 0, HM_DEFINE, HM_IMAGES, 0},
+        {W - 1, 0, 2, 1, used, HM_UPLOAD, 5, 0}, {UINT32_MAX, 0, 2, 1, used, HM_UPLOAD, 5, 0},
+        {0, 0, 4096, 4096, used, HM_UPLOAD, 5, 0}, {0, 0, 1, 1, used, HM_UPLOAD | HM_DEFINE, 5, 0},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        packet->count = 1;
+        packet->draws[0] = bad[i];
+        hv_wayland_write(gpu, 0, HM_PRESENT | (used + 32), 4);
+    }
+    /* Freed images show nothing. */
+    uint32_t *again = malloc(bytes);
+    assert(again && !hv_wayland_snapshot(gpu, (uint8_t *)again, bytes, NULL, NULL));
+    assert(!memcmp(frame, again, bytes));
+    packet->count = 2;
+    packet->draws[0] = (struct hm_draw){.flags = HM_DEFINE, .bgra = 5};
+    packet->draws[1] = (struct hm_draw){0, 0, 1, 1, used, HM_IMAGE, 5, 255};
+    hv_wayland_write(gpu, 0, HM_PRESENT | (used + 32), 4);
+    assert(!hv_wayland_snapshot(gpu, (uint8_t *)again, bytes, NULL, NULL));
+    assert(!memcmp(frame, again, bytes));
+    free(again);
+}
+
+/* A client's own texture, larger than the original protocol allowed. */
+static void test_surfaces(HvWayland *gpu, struct hm_packet *packet, uint32_t *frame, size_t bytes) {
+    enum { W = 2000, H = 1000 };
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+        width:W height:H mipmapped:NO];
+    id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
+    uint32_t *px = malloc(4 * W * H);
+    for (int i = 0; i < W * H; i++) px[i] = 0xff000000 | i;
+    [texture replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:px bytesPerRow:4 * W];
+    /* An older compositor would show only the tag of one this large. */
+    hv_wayland_write(gpu, HM_SURFACE_ENABLE, HM_MAGIC, 4);
+    assert(!hv_wayland_share_texture(gpu, (__bridge void *)texture));
+    hv_wayland_write(gpu, HM_SURFACE_ENABLE, HM_ANY_SIZE, 4);
+    uint32_t token = hv_wayland_share_texture(gpu, (__bridge void *)texture);
+    assert(token);
+    /* Two windows show it, and stay whole when its client exits. */
+    hv_wayland_write(gpu, HM_SURFACE_HOLD, token, 4);
+    hv_wayland_write(gpu, HM_SURFACE_HOLD, token, 4);
+    hv_wayland_unshare_texture(gpu, token);
+    uint32_t used = sizeof *packet;
+    for (int left = 1; left >= 0; left--) {
+        packet->count = 2;
+        packet->draws[0] = (struct hm_draw){0, 0, 10, 10, 0, HM_SOLID, 0xff000000, 255};
+        packet->draws[1] = (struct hm_draw){0, 0, 10, 10, used, HM_SURFACE, token, 255};
+        *(struct hm_source *)packet->pixels = (struct hm_source){W - 10, H - 10, {1, 0}, {0, 1}};
+        hv_wayland_write(gpu, 0, HM_PRESENT | (used + 24), 4);
+        assert(!hv_wayland_snapshot(gpu, (uint8_t *)frame, bytes, NULL, NULL));
+        check(frame[9 * HM_WIDTH + 9], 0xff000000 | (W * H - 1));
+        hv_wayland_write(gpu, HM_SURFACE_DONE, token, 4);
+        for (int wait = 0; !hv_wayland_read(gpu, HM_SURFACE_DONE, 4); wait++) { assert(wait < 1000); usleep(100); }
+    }
+    hv_wayland_write(gpu, 0, HM_PRESENT | (used + 24), 4);
+    assert(!hv_wayland_snapshot(gpu, (uint8_t *)frame, bytes, NULL, NULL));
+    check(frame[9 * HM_WIDTH + 9], 0xff000000); /* now it is gone */
+    /* A compositor that exits lets go of everything. */
+    for (int i = 0; i < 200; i++) {
+        token = hv_wayland_share_texture(gpu, (__bridge void *)texture);
+        assert(token);
+        if (i % 2) hv_wayland_write(gpu, HM_SURFACE_HOLD, token, 4);
+        hv_wayland_unshare_texture(gpu, token);
+        if (i % 50 == 49) {
+            hv_wayland_write(gpu, 4, 1, 4);
+            hv_wayland_write(gpu, HM_SURFACE_ENABLE, HM_ANY_SIZE, 4);
+        }
+    }
+    free(px);
+}
+
+static _Atomic int raised;
+static void refresh_irq(void *context, int level) { raised = level; }
+
+/* One interrupt per request, at an even pace, and none when nobody asks. */
+static void test_refresh(HvWayland *gpu) {
+    hv_wayland_set_resize_irq(gpu, refresh_irq, NULL);
+    usleep(50000);
+    assert(!raised && !hv_wayland_read(gpu, HM_REFRESH, 4));
+    for (int i = 0; i < 10; i++) {
+        hv_wayland_write(gpu, HM_REFRESH, 1, 4);
+        for (int wait = 0; !raised; wait++) { assert(wait < 1000); usleep(100); }
+        assert(hv_wayland_read(gpu, HM_REFRESH, 4) == 1);
+        hv_wayland_write(gpu, HM_REFRESH, 0, 4);
+        assert(!raised && !hv_wayland_read(gpu, HM_REFRESH, 4));
+    }
+    assert(hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 16666666);
+    assert(hv_wayland_read(gpu, HM_REFRESH_AGE, 4) < 1000000000);
+    usleep(200000); /* the clock stops */
+    assert(!raised);
+    hv_wayland_input(gpu); /* and starts again, faster under a finger */
+    hv_wayland_write(gpu, HM_REFRESH, 3000, 4);
+    usleep(30000);
+    assert(raised && hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 8333333);
+    hv_wayland_write(gpu, HM_REFRESH, 0, 4);
+    hv_wayland_write(gpu, HM_REFRESH, 9000, 4); /* but not for frames that would miss it */
+    usleep(60000);
+    assert(raised);
+    hv_wayland_write(gpu, HM_REFRESH, 9000, 4);
+    usleep(60000);
+    assert(raised && hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 16666666);
+    hv_wayland_write(gpu, HM_REFRESH, 0, 4);
+    /* A resize keeps the line up when a refresh is acknowledged. */
+    uint32_t view = hv_wayland_read(gpu, HM_SCALED_VIEWPORT, 4);
+    hv_wayland_write(gpu, HM_SCALED_VIEWPORT, view, 4);
+    hv_wayland_resize(gpu, 900, 700, 1);
+    hv_wayland_write(gpu, HM_REFRESH, 0, 4);
+    assert(raised);
+    hv_wayland_write(gpu, HM_SCALED_VIEWPORT, hm_mode(900, 700), 4);
+    assert(!raised);
+    hv_wayland_resize(gpu, HM_WIDTH, HM_HEIGHT, 1);
+    hv_wayland_write(gpu, HM_SCALED_VIEWPORT, 0, 4);
+    hv_wayland_set_resize_irq(gpu, NULL, NULL);
+}
+
 int main(void) {
     struct hm_packet *packet = calloc(1, HM_CAPACITY);
     size_t bytes = HM_WIDTH * HM_HEIGHT * 4;
@@ -186,6 +354,9 @@ int main(void) {
     check(frame[80 * HM_WIDTH + 60], 0xff00ff00);
     check(frame[80 * HM_WIDTH + 61], 0xffffffff);
     assert(hv_wayland_read(gpu, 4, 4) == 1 && !memcmp(frame, packet->pixels, bytes));
+    test_images(gpu, packet, frame, bytes);
+    test_surfaces(gpu, packet, frame, bytes);
+    test_refresh(gpu);
     test_modes(gpu, packet);
     hv_wayland_write(gpu, 4, 1, 4);
     hv_wayland_drain(gpu);

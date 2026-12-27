@@ -17,6 +17,7 @@ install -m755 "$2" "$dir/henge-helper"
 install -m755 /build/devel/tmp/labwc-0.20.3/out/labwc "$dir/labwc"
 install -m755 /build/root/usr/local/lib/henge/gl/lib/libgallium-25.1.9.so "$dir/libgallium.so"
 install -m755 /build/root/usr/local/bin/henge-gpu "$dir/henge-gpu"
+install -m755 /build/root/usr/local/lib/henge/libhenge-vulkan.so "$dir/libhenge-vulkan.so"
 install -m644 /build/devel/tmp/wlroots-0.20.2/LICENSE "$out/wlroots.LICENSE"
 (
     cd /build/root/usr/local/share/henge/source

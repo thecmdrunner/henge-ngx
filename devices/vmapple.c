@@ -271,7 +271,9 @@ static uint64_t timer_tick(HvMachine *m, HvCpu *cpu) {
 }
 
 static void linux_resize_irq(void *context, int level) {
-    hv_gicv3_set_irq(context, 32 + HV_LINUX_DISPLAY_SPI, level);
+    HvVmapple *b = context;
+    hv_gicv3_set_irq(b->gic, 32 + HV_LINUX_DISPLAY_SPI, level);
+    if (level && b->ncpus == 1) hv_machine_wake(b->m); /* the GIC wakes only several */
 }
 
 int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size, HvDisk *root, HvDisk *aux,
@@ -339,7 +341,7 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
            wake a parked CPU directly. Keep a slow fallback for the RTC. */
         m->idle_poll_ms = 250;
         b->wayland = hv_wayland_create(b->ram + HV_LINUX_UPLOAD_OFFSET);
-        hv_wayland_set_resize_irq(b->wayland, linux_resize_irq, b->gic);
+        hv_wayland_set_resize_irq(b->wayland, linux_resize_irq, b);
         if (hv_machine_add_mmio(m, VMAPPLE_GFX, 0x4000, b->wayland, hv_wayland_read, hv_wayland_write,
                                 "wayland-metal") != 0) return -1;
         b->arch_video = hv_arch_video_create(b->ram + HV_LINUX_VIDEO_OFFSET);

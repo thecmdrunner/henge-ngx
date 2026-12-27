@@ -358,7 +358,7 @@ static VkResult host_CreateImage(Wire *p, VkDevice device, const VkImageCreateIn
         .pNext=input->pNext, .exportObjectType=VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT};
     if (c->metal_objects && c->gpu->display && input->imageType == VK_IMAGE_TYPE_2D &&
         (input->format == VK_FORMAT_B8G8R8A8_UNORM || input->format == VK_FORMAT_B8G8R8A8_SRGB) &&
-        input->extent.width <= HM_WIDTH && input->extent.height <= HM_HEIGHT &&
+        input->extent.width <= HM_IMAGE_AXIS && input->extent.height <= HM_IMAGE_AXIS &&
         input->samples == VK_SAMPLE_COUNT_1_BIT && (input->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
         info.pNext = &request;
     return vkCreateImage(device, &info, NULL, out);
