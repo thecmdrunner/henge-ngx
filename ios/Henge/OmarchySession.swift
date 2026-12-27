@@ -256,7 +256,7 @@ private struct OmarchyCable {
     private var pluggedIn = true
 
     @MainActor mutating func update() {
-        lost = JITSetup.shared.networkSituation == .offline ? lost ?? .now : nil
+        lost = JITCoordinator.shared.networkSituation == .offline ? lost ?? .now : nil
         let plug = lost.map { $0.duration(to: .now) < .seconds(30) } ?? true
         guard plug != pluggedIn else { return }
         pluggedIn = plug

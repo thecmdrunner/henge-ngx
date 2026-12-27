@@ -26,6 +26,9 @@ import UIKit
 ///   touch X Y          a finger's tap on the touchscreen, as a fraction of the screen (0 to 1)
 ///   swipe X1 Y1 X2 Y2 MS [FINGERS]   fingers (1 to 10, side by side) sliding that far in MS milliseconds
 ///   pinch X Y FROM TO MS   two fingers around X Y, their distance going from FROM to TO (fractions of the width)
+///   move X1 Y1 X2 Y2 MS [BUTTON]   the pointer there and back twice, 120 reports a second, holding a button (0 is left)
+///   wheel N MS         N wheel steps, 30 times a second
+///   frames [NAME]      start timing Linux's frames, or stop and write them to Documents/NAME as CSV
 ///   env NAME [VALUE]   set (or unset) an engine environment setting for the next start
 ///   log TEXT           a marker in henge.log
 ///   exit               quit Rove
@@ -118,6 +121,17 @@ enum Autopilot {
         send(.up, at(1))
     }
 
+    /// Runs `step` with each fraction of the time, 0 to 1, off the main thread and on an even clock.
+    private static func pace(milliseconds: Double, rate: Double, step: @escaping @Sendable (Double) -> Void) async {
+        await Task.detached(priority: .userInitiated) {
+            let steps = max(1, Int(min(max(milliseconds, 0), 60_000) / 1000 * rate)), start = ContinuousClock.now
+            for i in 1...steps {
+                try? await Task.sleep(until: start + .seconds(Double(i) / rate), tolerance: .zero)
+                step(Double(i) / Double(steps))
+            }
+        }.value
+    }
+
     @MainActor private static func perform(_ line: String, model: LinuxModel, settings: Binding<Bool>) async {
         let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
         let arg = parts.count > 1 ? parts[1] : ""
@@ -180,6 +194,25 @@ enum Autopilot {
                 let half = (v[2] + (v[3] - v[2]) * t) / 2
                 return [CGPoint(x: v[0] - half, y: v[1]), CGPoint(x: v[0] + half, y: v[1])]
             }
+        case "move":
+            let v = arg.split(separator: " ").compactMap { Double($0) }
+            guard v.count == 5 || v.count == 6 else { HengeLog.log("autopilot", "move wants X1 Y1 X2 Y2 MS [BUTTON]"); return }
+            let button = v.count == 6 ? Int32(v[5]) : nil
+            henge_vm_pointer_at(v[0], v[1])
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            if let button { henge_vm_mouse_button(button, 1) }
+            await pace(milliseconds: v[4], rate: 120) { t in
+                let a = 0.5 - 0.5 * cos(t * 4 * .pi)
+                henge_vm_pointer_at(v[0] + (v[2] - v[0]) * a, v[1] + (v[3] - v[1]) * a)
+            }
+            if let button { henge_vm_mouse_button(button, 0) }
+        case "wheel":
+            let v = arg.split(separator: " ").compactMap { Double($0) }
+            guard v.count == 2 else { HengeLog.log("autopilot", "wheel wants N MS"); return }
+            await pace(milliseconds: v[1], rate: 30) { _ in henge_vm_mouse_scroll(0, Int32(v[0])) }
+        case "frames":
+            henge_vm_arch_frames(arg.isEmpty ? nil : docs.appendingPathComponent(arg).path)
+            HengeLog.log("autopilot", HengeLog.processPowerCounters())
         case "unattended":
             unattended = true
         case "wait":

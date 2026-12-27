@@ -16,7 +16,7 @@ final class LinuxModel {
     }
 
     /// Off by default: shows how things work underneath, for finding out why they don't.
-    static let developerKey = "rove.developerMode"
+    nonisolated static let developerKey = "rove.developerMode"
 
     let installer = OmarchyInstaller.bundled
     private(set) var session: OmarchySession?
