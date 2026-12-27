@@ -21,7 +21,6 @@
 #include "arch_provoking.h"
 
 enum { OBJECTS = 32768, MAX_LOGICAL = 4, PAGES = HVK_MEMORY_SIZE / HVK_PAGE };
-#define HEAP_BYTES (1536u << 20) /* a browser with a few large windows and WebGL pages needs this */
 #define HEAP_SURE (768u << 20) /* beyond this only as long as iPadOS has plenty left for the app */
 typedef struct {
     uint32_t first, pages;
@@ -75,8 +74,13 @@ static void *aperture(HvArchVulkan *gpu, uint32_t first) {
     return gpu->shared + HVK_CONTROL_SIZE + ((size_t)first * HVK_PAGE);
 }
 
+/* Seven browser windows with two WebGL pages each need 2 GB. 3 GB on an iPad with 16 GB, less on a smaller one. */
+static uint64_t heap_bytes(void) {
+    return MIN(3ull << 30, NSProcessInfo.processInfo.physicalMemory / 5) & ~(uint64_t)(HVK_PAGE - 1);
+}
+
 static bool heap_room(HvArchVulkan *gpu, uint64_t bytes) {
-    if (gpu->allocated > HEAP_BYTES - bytes) return false;
+    if (gpu->allocated > heap_bytes() - bytes) return false;
 #if TARGET_OS_IPHONE
     if (gpu->allocated + bytes > HEAP_SURE) return os_proc_available_memory() > (1536u << 20) + bytes;
 #endif
@@ -84,7 +88,7 @@ static bool heap_room(HvArchVulkan *gpu, uint64_t bytes) {
 }
 
 static bool reserve_memory(HvArchVulkan *gpu, Allocation *a, uint64_t bytes, bool shared) {
-    if (!bytes || bytes > HEAP_BYTES || (shared && bytes > HVK_MEMORY_SIZE)) return false;
+    if (!bytes || bytes > heap_bytes() || (shared && bytes > HVK_MEMORY_SIZE)) return false;
     bool ok = false;
     uint32_t pages = shared ? (uint32_t)((bytes + HVK_PAGE - 1) / HVK_PAGE) : 0;
     pthread_mutex_lock(&gpu->heap);
@@ -103,7 +107,10 @@ static bool reserve_memory(HvArchVulkan *gpu, Allocation *a, uint64_t bytes, boo
             start += n + 1;
         }
     }
+    uint64_t used = gpu->allocated;
     pthread_mutex_unlock(&gpu->heap);
+    if (!ok) fprintf(stderr, "henge: no GPU memory for %llu KB%s, %llu MB in use\n", bytes >> 10,
+                     shared ? " shared with Linux" : "", used >> 20);
     if (ok && pages) madvise(aperture(gpu, a->first), (size_t)pages * HVK_PAGE, MADV_FREE_REUSE);
     return ok;
 }
@@ -532,7 +539,7 @@ static void host_GetPhysicalDeviceFeatures2(Wire *p, VkPhysicalDevice gpu, VkPhy
 
 static void memory_limits(VkPhysicalDeviceMemoryProperties *out) {
     for (uint32_t i = 0; i < out->memoryHeapCount; i++)
-        if (out->memoryHeaps[i].size > HEAP_BYTES) out->memoryHeaps[i].size = HEAP_BYTES;
+        out->memoryHeaps[i].size = MIN(out->memoryHeaps[i].size, heap_bytes());
 }
 
 static void host_GetPhysicalDeviceMemoryProperties(Wire *p, VkPhysicalDevice gpu, VkPhysicalDeviceMemoryProperties *out) {
@@ -549,7 +556,7 @@ static void host_GetPhysicalDeviceMemoryProperties2(Wire *p, VkPhysicalDevice gp
         if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) {
             VkPhysicalDeviceMemoryBudgetPropertiesEXT *budget = (void *)b;
             pthread_mutex_lock(&c->gpu->heap);
-            budget->heapBudget[0] = HEAP_BYTES;
+            budget->heapBudget[0] = heap_bytes();
             budget->heapUsage[0] = c->gpu->allocated;
             pthread_mutex_unlock(&c->gpu->heap);
         }

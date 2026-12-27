@@ -283,7 +283,7 @@ static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon)
 #endif
     VkPhysicalDeviceMemoryProperties types;
     gGetPhysicalDeviceMemoryProperties(physical, &types);
-    assert(types.memoryTypeCount && types.memoryHeaps[0].size <= 1536u << 20);
+    assert(types.memoryTypeCount && types.memoryHeaps[0].size <= 3ull << 30);
     if (hv_arch_vulkan_read(gpu, HVK_FEATURES * 4, 4) & HVK_PROVOKING_VERTEX) flat_shading(physical, &types);
     const float priority = 1;
     VkDeviceQueueCreateInfo qci = {.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
