@@ -97,6 +97,7 @@ struct trace {
     BOOL changed; /* drawn since the last present */
     id<MTLTexture> images[MAX_SURFACES];
     uint32_t tokens[MAX_SURFACES], sequence, readback;
+    _Atomic uint64_t moved; /* bytes of pixels the guest sent since the pace was last judged */
     uint32_t holds[MAX_SURFACES]; /* windows of the compositor that show this client texture */
     BOOL gone[MAX_SURFACES]; /* the client has destroyed it */
     uint64_t lastUse[MAX_SURFACES], released; /* packets */
@@ -522,14 +523,16 @@ static void update_irq(HengeWaylandDisplay *d, int resized, int armed, int refre
     os_unfair_lock_unlock(&d->irqLock);
 }
 
+enum { NO_FRAME, FRAME, LATE_FRAME };
 /* The screen refreshed. Returns whether a frame was waiting for it. */
-static bool refresh(HengeWaylandDisplay *d, double period, double when) {
+static int refresh(HengeWaylandDisplay *d, double period, double when) {
     if (period > 0) d->period = (uint32_t)(period * 1e9);
     os_unfair_lock_lock(&d->irqLock);
-    bool armed = d->armed;
+    int waiting = d->armed ? LATE_FRAME : NO_FRAME;
     /* Two frames in line for the screen would stay two, and lag behind the
        finger, for as long as it moves. Sit one out. */
-    if (armed && (d->showing < 2 || ++d->skipped > 3)) {
+    if (waiting && (d->showing < 2 || ++d->skipped > 3)) {
+        waiting = FRAME;
         d->skipped = 0;
         d->armed = NO;
         d->refreshed = YES;
@@ -537,18 +540,23 @@ static bool refresh(HengeWaylandDisplay *d, double period, double when) {
         if (d->resizeIRQ) d->resizeIRQ(d->irqContext, 1);
     }
     os_unfair_lock_unlock(&d->irqLock);
-    return armed;
+    return waiting;
 }
 
 /* Tells the guest when the screen refreshes, while it has frames to show.
-   What someone moves follows a 120 Hz screen, if its frames fit. Everything
-   else gets an even 60. A still desktop stops the clock. */
+   What someone moves follows a 120 Hz screen, if its frames fit. So does an
+   animation that fills 60 and then keeps up, unless a program draws it in
+   software, which takes several times the power. Video and the rest get an
+   even 60, and a still desktop stops the clock. */
 @interface HengePacer : NSObject {
 @public
     __weak HengeWaylandDisplay *display;
     _Atomic bool running;
     double used;
     int rate;
+    int ticks, frames; /* of the last half second */
+    BOOL keepsUp;
+    double evenUntil, wait; /* before an animation may try 120 again */
 #if TARGET_OS_IPHONE
     CADisplayLink *link;
     CFRunLoopRef loop;
@@ -562,6 +570,7 @@ static bool refresh(HengeWaylandDisplay *d, double period, double when) {
 - (instancetype)initWithDisplay:(HengeWaylandDisplay *)d {
     if (!(self = [super init])) return nil;
     display = d;
+    wait = 1;
 #if TARGET_OS_IPHONE
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     NSThread *thread = [[NSThread alloc] initWithBlock:^{
@@ -603,7 +612,25 @@ static bool refresh(HengeWaylandDisplay *d, double period, double when) {
 - (int)wanted {
     HengeWaylandDisplay *d = display;
     double now = CACurrentMediaTime();
-    return d && now > d->slowUntil && now - d->input < (rate > 60 ? 1 : 0.25) ? 120 : 60;
+    return d && now > d->slowUntil && (keepsUp || now - d->input < (rate > 60 ? 1 : 0.25)) ? 120 : 60;
+}
+
+- (void)count:(BOOL)frame at:(double)now slow:(BOOL)slow {
+    ticks++;
+    frames += frame;
+    if (!(slow && keepsUp) && ticks < rate / 2) return;
+    HengeWaylandDisplay *d = display;
+    uint64_t moved = atomic_exchange(&d->moved, 0);
+    BOOL full = !slow && frames * 10 >= ticks * 9 && moved < (uint64_t)frames * (4u << 20);
+    ticks = frames = 0;
+    if (full) {
+        if (rate > 60) wait = MAX(1, wait / 2);
+        keepsUp = now > evenUntil;
+    } else if (keepsUp) {
+        keepsUp = NO;
+        evenUntil = now + wait;
+        wait = MIN(30, 2 * wait);
+    }
 }
 
 - (void)tick {
@@ -615,9 +642,13 @@ static bool refresh(HengeWaylandDisplay *d, double period, double when) {
 #else
     double step = 1.0 / rate, when = now;
 #endif
-    if (refresh(d, step, when)) used = now;
+    int waiting = refresh(d, step, when);
+    if (waiting) used = now;
+    [self count:waiting == FRAME at:now slow:now < d->slowUntil];
     if (now - used < 0.1) { [self setRate:[self wanted]]; return; }
     [self setRate:0];
+    keepsUp = NO;
+    ticks = frames = 0;
     running = false;
     os_unfair_lock_lock(&d->irqLock);
     bool armed = d->armed; /* asked for between the check and the pause */
@@ -953,6 +984,7 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
         if (slot >= 0) d->cached[slot] = (uint32_t)length;
         uint32_t count = slot >= 0 ? 0 : ((const struct hm_packet *)data.contents)->count;
         uint64_t number = ++d->submitted;
+        d->moved += length;
         if (count) use_surfaces(d, data.contents, number);
         struct frame_trace *frame = NULL;
         if (t) {

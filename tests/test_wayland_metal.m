@@ -243,6 +243,17 @@ static void test_surfaces(HvWayland *gpu, struct hm_packet *packet, uint32_t *fr
 static _Atomic int raised;
 static void refresh_irq(void *context, int level) { raised = level; }
 
+/* Takes a frame at every refresh, or lets some pass, and returns the pace at the end. */
+static uint32_t animate(HvWayland *gpu, int refreshes, int pass) {
+    for (int i = 0; i < refreshes; i++) {
+        hv_wayland_write(gpu, HM_REFRESH, 1, 4);
+        for (int wait = 0; !raised; wait++) { assert(wait < 1000); usleep(100); }
+        hv_wayland_write(gpu, HM_REFRESH, 0, 4);
+        if (pass) usleep(hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) / 1000 * pass);
+    }
+    return hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4);
+}
+
 /* One interrupt per request, at an even pace, and none when nobody asks. */
 static void test_refresh(HvWayland *gpu) {
     hv_wayland_set_resize_irq(gpu, refresh_irq, NULL);
@@ -258,6 +269,11 @@ static void test_refresh(HvWayland *gpu) {
     assert(hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 16666666);
     assert(hv_wayland_read(gpu, HM_REFRESH_AGE, 4) < 1000000000);
     usleep(200000); /* the clock stops */
+    assert(!raised);
+    assert(animate(gpu, 100, 0) == 8333333); /* An animation that fills 60 gets 120, */
+    assert(animate(gpu, 60, 1) == 16666666);  /* until it cannot keep up. */
+    assert(animate(gpu, 40, 0) == 16666666);  /* It waits before it tries again. */
+    usleep(200000);
     assert(!raised);
     hv_wayland_input(gpu); /* and starts again, faster under a finger */
     hv_wayland_write(gpu, HM_REFRESH, 3000, 4);
