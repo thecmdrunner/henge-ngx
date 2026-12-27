@@ -25,6 +25,7 @@
 #define LABWC "/newroot/usr/bin/labwc"
 #define ZINK "/newroot/usr/local/lib/henge/gl/lib/libgallium-25.1.9.so"
 #define VULKAN "/newroot/usr/local/lib/henge/libhenge-vulkan.so"
+#define GBM "/newroot/usr/lib/gbm/simpledrm_gbm.so"
 #define GPU_CHECK "/newroot/usr/local/bin/henge-gpu"
 #define UNITS "/newroot/run/systemd/system"
 #define USER_RUNTIME "user-runtime-dir@1000.service"
@@ -112,9 +113,16 @@ static void session(void) {
    custom drivers and the system Mesa alone. Drop unused files
    from the initramfs before handing the machine over to systemd. */
 static void graphics(void) {
-    if (matches(VULKAN, 264624, 0xb4e66cbb) && overlay("/libhenge-vulkan.so", VULKAN))
+    if (matches(VULKAN, 264624, 0xb4e66cbb) && overlay("/libhenge-vulkan.so", VULKAN)) {
         dprintf(serial, "henge: Vulkan driver update mounted\n");
-    else unlink("/libhenge-vulkan.so");
+        /* libgbm looks for a backend named after the desktop's DRM driver.
+           This link stays on the disk. The installed driver is not a backend,
+           and libgbm then goes on to Mesa's. */
+        if (symlink("/usr/local/lib/henge/libhenge-vulkan.so", GBM) && errno != EEXIST)
+            dprintf(serial, "henge: no GPU buffers for Chromium (errno %d)\n", errno);
+    } else {
+        unlink("/libhenge-vulkan.so");
+    }
     if (matches(ZINK, 20071536, 0x75de67ab) && overlay("/libgallium.so", ZINK)) {
         dprintf(serial, "henge: OpenGL driver update mounted\n");
         if (matches(GPU_CHECK, 68608, 0x025261c7) && overlay("/henge-gpu", GPU_CHECK)) return;

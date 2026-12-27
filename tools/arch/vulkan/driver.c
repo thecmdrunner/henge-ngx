@@ -21,6 +21,8 @@
 #include "vk-local.inc"
 
 typedef struct Context Context;
+typedef struct SharedPixmap SharedPixmap;
+typedef struct Import Import;
 typedef struct Handle {
     VK_LOADER_DATA loader;
     Context *ctx;
@@ -31,16 +33,17 @@ typedef struct Handle {
 } Handle;
 
 struct Context {
-    int fd;
+    int fd, syncs;
     unsigned slot, serial, queued;
     pid_t pid;
-    bool zink, angle, trace, lost, retiring, provoking;
+    bool zink, angle, trace, lost, retiring, provoking, pixmaps;
     long page;
     uint8_t *shared, *commands, *vram;
     volatile uint32_t *regs;
     struct hvk_exchange *mail;
     pthread_mutex_t lock;
     Handle *handles;
+    Import *imports;
     VkPhysicalDevice physical;
     Wire wire;
 };
@@ -69,9 +72,11 @@ static Handle *dispatchable(Context *ctx, enum vk_kind kind, uint64_t id, uint64
     return h;
 }
 
+static uintptr_t pixmap_image(Context *ctx, uintptr_t image);
 static uintptr_t wire_handle(Wire *p, enum vk_kind kind, uintptr_t value) {
     if (!value || p->failed) return 0;
     Context *ctx = p->owner;
+    if (kind == K_Image && ctx->imports) return pixmap_image(ctx, value);
     if (kind == K_CommandPool) p->pool = value;
     if (kind != K_PhysicalDevice && kind != K_Device && kind != K_Queue &&
         kind != K_CommandBuffer && kind != K_Instance) return value;
@@ -187,10 +192,24 @@ finish:
 
 #include "vk-guest.inc"
 
+static VkResult enumerate(uint32_t *count, void *out, const void *data, size_t stride, uint32_t available) {
+    if (!out) { *count = available; return VK_SUCCESS; }
+    if (*count > available) *count = available;
+    if (*count) memcpy(out, data, stride * *count);
+    return *count == available ? VK_SUCCESS : VK_INCOMPLETE;
+}
+#include "pixmap.h"
+#include "sync.h"
+
 static void gDestroyInstance(VkInstance instance, const VkAllocationCallbacks *allocator) {
     if (!instance) return;
     Context *ctx = ((Handle *)instance)->ctx;
     if (ctx->serial && ctx->pid == getpid()) control(ctx, OP_Close);
+    while (ctx->imports) {
+        Import *i = ctx->imports;
+        ctx->imports = i->next;
+        free(i);
+    }
     while (ctx->handles) {
         Handle *h = ctx->handles;
         ctx->handles = h->next;
@@ -200,6 +219,7 @@ static void gDestroyInstance(VkInstance instance, const VkAllocationCallbacks *a
     if (ctx->shared && ctx->shared != MAP_FAILED) munmap(ctx->shared, HVK_CONTROL_SIZE);
     if (ctx->vram && ctx->vram != MAP_FAILED) munmap(ctx->vram, HVK_MEMORY_SIZE);
     if (ctx->fd != -1) close(ctx->fd);
+    if (ctx->syncs != -1) close(ctx->syncs);
     pthread_mutex_destroy(&ctx->lock);
     free(ctx->commands);
     free(ctx);
@@ -214,6 +234,7 @@ static VkResult gCreateInstance(const VkInstanceCreateInfo *input, const VkAlloc
     ctx->zink = engine && !strcmp(engine, "mesa zink");
     ctx->angle = engine && !strcmp(engine, "ANGLE");
     ctx->pid = getpid();
+    ctx->syncs = -1;
     ctx->trace = getenv("HENGE_VK_TRACE") != NULL;
     ctx->page = sysconf(_SC_PAGESIZE);
     pthread_mutex_init(&ctx->lock, NULL);
@@ -239,6 +260,12 @@ static VkResult gCreateInstance(const VkInstanceCreateInfo *input, const VkAlloc
     if (result != VK_SUCCESS) goto fail;
     ctx->serial = ctx->mail->serial;
     ctx->provoking = ctx->regs[HVK_FEATURES] & HVK_PROVOKING_VERTEX;
+    /* Only ANGLE is known to use dmabufs in a way pixmap.h can serve. */
+    if (ctx->angle) {
+        int file = sync_file(ctx->syncs = sync_source());
+        ctx->pixmaps = file >= 0;
+        if (file >= 0) close(file);
+    }
     *instance = (VkInstance)dispatchable(ctx, K_Instance, ctx->mail->instance, 0, 0);
     ctx->physical = (VkPhysicalDevice)dispatchable(ctx, K_PhysicalDevice, ctx->mail->physical, 0, 0);
     if (*instance && ctx->physical) return VK_SUCCESS;
@@ -247,13 +274,6 @@ fail:
     if (ctx->trace) fprintf(stderr, "Henge: cannot open Vulkan (%d, errno %d)\n", result, errno);
     gDestroyInstance((VkInstance)&(Handle){.ctx=ctx}, NULL);
     return result;
-}
-
-static VkResult enumerate(uint32_t *count, void *out, const void *data, size_t stride, uint32_t available) {
-    if (!out) { *count = available; return VK_SUCCESS; }
-    if (*count > available) *count = available;
-    if (*count) memcpy(out, data, stride * *count);
-    return *count == available ? VK_SUCCESS : VK_INCOMPLETE;
 }
 
 static VkResult gEnumerateInstanceVersion(uint32_t *out) { *out = VK_API_VERSION_1_3; return VK_SUCCESS; }
@@ -267,17 +287,50 @@ static VkResult gEnumerateDeviceLayerProperties(VkPhysicalDevice gpu, uint32_t *
 static bool provoking_vertex(const void *dispatch) {
     return ((const Handle *)dispatch)->ctx->provoking;
 }
+/* Extensions this driver adds to the host's. The first is the host's work. */
+static const VkExtensionProperties additions[] = {
+    {VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, VK_EXT_PROVOKING_VERTEX_SPEC_VERSION},
+    {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_SPEC_VERSION},
+    {VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_SPEC_VERSION},
+    {VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_SPEC_VERSION},
+    {VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION},
+    {VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_FENCE_FD_SPEC_VERSION},
+    {VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_SPEC_VERSION},
+};
+enum { ADDITIONS = sizeof additions / sizeof additions[0] };
+
 static VkResult gEnumerateDeviceExtensionProperties(VkPhysicalDevice gpu, const char *layer,
-                                                    uint32_t *n, VkExtensionProperties *out) {
-    if (layer || !provoking_vertex(gpu)) return raw_EnumerateDeviceExtensionProperties(gpu, layer, n, out);
-    uint32_t space = *n;
-    if (out && !space) return VK_INCOMPLETE;
-    if (out) --*n;
-    VkResult r = raw_EnumerateDeviceExtensionProperties(gpu, NULL, n, out);
+                                                     uint32_t *n, VkExtensionProperties *out) {
+    if (layer) return raw_EnumerateDeviceExtensionProperties(gpu, layer, n, out);
+    Context *ctx = ((Handle *)gpu)->ctx;
+    VkExtensionProperties all[256];
+    uint32_t count = sizeof all / sizeof all[0] - ADDITIONS;
+    VkResult r = raw_EnumerateDeviceExtensionProperties(gpu, NULL, &count, all);
     if (r < 0) return r;
-    if (out) out[*n] = (VkExtensionProperties){VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, VK_EXT_PROVOKING_VERTEX_SPEC_VERSION};
-    ++*n;
+    for (unsigned i = 0; i < ADDITIONS; i++)
+        if (i ? ctx->pixmaps : ctx->provoking) all[count++] = additions[i];
+    return enumerate(n, out, all, sizeof all[0], count);
+}
+static VkResult gCreateDevice(VkPhysicalDevice gpu, const VkDeviceCreateInfo *input,
+                              const VkAllocationCallbacks *allocator, VkDevice *out) {
+    if (!((Handle *)gpu)->ctx->pixmaps) return raw_CreateDevice(gpu, input, allocator, out);
+    VkDeviceCreateInfo info = *input;
+    const char **names = malloc((input->enabledExtensionCount + 1) * sizeof *names);
+    if (!names) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    info.enabledExtensionCount = 0;
+    info.ppEnabledExtensionNames = names;
+    for (uint32_t i = 0; i < input->enabledExtensionCount; i++) {
+        unsigned k = 1;
+        while (k < ADDITIONS && strcmp(input->ppEnabledExtensionNames[i], additions[k].extensionName)) k++;
+        if (k == ADDITIONS) names[info.enabledExtensionCount++] = input->ppEnabledExtensionNames[i];
+    }
+    VkResult r = raw_CreateDevice(gpu, &info, allocator, out);
+    free(names);
     return r;
+}
+static void gDestroyDevice(VkDevice device, const VkAllocationCallbacks *allocator) {
+    if (device && ((Handle *)device)->ctx->pixmaps) pixmap_forget(device);
+    raw_DestroyDevice(device, allocator);
 }
 static void gGetPhysicalDeviceFeatures2(VkPhysicalDevice gpu, VkPhysicalDeviceFeatures2 *out) {
     raw_GetPhysicalDeviceFeatures2(gpu, out);
@@ -550,7 +603,18 @@ static PFN_vkVoidFunction lookup(const char *name, unsigned low, unsigned high) 
     static const struct { const char *name; PFN_vkVoidFunction f; unsigned scope; } table[] = {
 #include "vk-table.inc"
     };
+    static const struct { const char *name; PFN_vkVoidFunction f; } added[] = {
+        {"vkGetMemoryFdKHR", (PFN_vkVoidFunction)gGetMemoryFdKHR},
+        {"vkGetMemoryFdPropertiesKHR", (PFN_vkVoidFunction)gGetMemoryFdPropertiesKHR},
+        {"vkGetImageDrmFormatModifierPropertiesEXT", (PFN_vkVoidFunction)gGetImageDrmFormatModifierPropertiesEXT},
+        {"vkGetFenceFdKHR", (PFN_vkVoidFunction)gGetFenceFdKHR},
+        {"vkImportFenceFdKHR", (PFN_vkVoidFunction)gImportFenceFdKHR},
+        {"vkGetSemaphoreFdKHR", (PFN_vkVoidFunction)gGetSemaphoreFdKHR},
+        {"vkImportSemaphoreFdKHR", (PFN_vkVoidFunction)gImportSemaphoreFdKHR},
+    };
     if (!name) return NULL;
+    for (unsigned i = 0; i < sizeof added / sizeof added[0] && high == 2; i++)
+        if (!strcmp(name, added[i].name)) return added[i].f;
     size_t min = 0, max = sizeof table / sizeof table[0];
     while (min < max) {
         size_t mid = min + (max-min)/2;

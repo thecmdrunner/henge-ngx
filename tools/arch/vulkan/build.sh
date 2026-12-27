@@ -8,7 +8,7 @@ pacman --config "$src/pacman.conf" --root /build/devel --hookdir /build/hooks --
     -S --needed bison flex python-mako python-pyyaml python-packaging vulkan-headers python-ply \
     glslang spirv-tools libx11 libxcb
 mkdir -p devel/tmp/gpu
-cp "$src/metal-wire.h" devel/tmp/
+cp "$src"/{metal-wire.h,henge-pixmap.h} devel/tmp/
 cp "$src"/vulkan/{*.c,*.h,*.comp} devel/tmp/gpu/
 # Use the registry and C headers from the same release. The rolling
 # distribution headers can drop provisional types used by installed ICDs.

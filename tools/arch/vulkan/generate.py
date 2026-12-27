@@ -81,6 +81,9 @@ QueueBindSparse WaitForFences WaitSemaphores MapMemory MapMemory2 UnmapMemory2
 wrapped = names("""
 WaitForFences WaitSemaphores EnumerateDeviceExtensionProperties MapMemory
 CreateGraphicsPipelines CreateFramebuffer GetPhysicalDeviceFeatures2 GetPhysicalDeviceProperties2
+CreateDevice DestroyDevice CreateImage DestroyImage AllocateMemory FreeMemory BindImageMemory BindImageMemory2
+GetPhysicalDeviceExternalFenceProperties GetPhysicalDeviceExternalSemaphoreProperties
+GetPhysicalDeviceFormatProperties2 GetPhysicalDeviceImageFormatProperties2
 """)
 wsi = names("""
 CreateWaylandSurfaceKHR GetPhysicalDeviceWaylandPresentationSupportKHR

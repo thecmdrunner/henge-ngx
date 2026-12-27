@@ -65,7 +65,7 @@ static VkDeviceMemory storage(VkDevice device, VkPhysicalDeviceMemoryProperties 
         VkDeviceMemory mem;
         VkMemoryAllocateInfo info = {.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .allocationSize=req->size, .memoryTypeIndex=i};
-        assert(gAllocateMemory(device, &info, NULL, &mem) == VK_SUCCESS);
+        assert(raw_AllocateMemory(device, &info, NULL, &mem) == VK_SUCCESS);
         return mem;
     }
     abort();
@@ -91,7 +91,7 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
         .queueCreateInfoCount=1, .pQueueCreateInfos=&qci,
         .enabledExtensionCount=1, .ppEnabledExtensionNames=&extension};
     VkDevice device;
-    assert(gCreateDevice(physical, &ci, NULL, &device) == VK_SUCCESS);
+    assert(raw_CreateDevice(physical, &ci, NULL, &device) == VK_SUCCESS);
     VkQueue q;
     gGetDeviceQueue(device, 0, 0, &q);
 
@@ -115,10 +115,10 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
         .imageType=VK_IMAGE_TYPE_2D, .format=VK_FORMAT_R8G8B8A8_UNORM, .extent={N*CELLS,N,1},
         .mipLevels=1, .arrayLayers=1, .samples=VK_SAMPLE_COUNT_1_BIT, .tiling=VK_IMAGE_TILING_OPTIMAL,
         .usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
-    assert(gCreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
+    assert(raw_CreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
     gGetImageMemoryRequirements(device, image, &req);
     VkDeviceMemory image_memory = storage(device, types, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    assert(gBindImageMemory(device, image, image_memory, 0) == VK_SUCCESS);
+    assert(raw_BindImageMemory(device, image, image_memory, 0) == VK_SUCCESS);
     VkImageSubresourceRange whole = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
     VkImageView view;
     VkImageViewCreateInfo view_info = {.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image=image,
@@ -242,12 +242,12 @@ static void flat_shading(VkPhysicalDevice physical, VkPhysicalDeviceMemoryProper
     gDestroyFramebuffer(device, frame, NULL);
     gDestroyRenderPass(device, pass, NULL);
     gDestroyImageView(device, view, NULL);
-    gDestroyImage(device, image, NULL);
-    gFreeMemory(device, image_memory, NULL);
+    raw_DestroyImage(device, image, NULL);
+    raw_FreeMemory(device, image_memory, NULL);
     gUnmapMemory(device, memory);
     gDestroyBuffer(device, buffer, NULL);
-    gFreeMemory(device, memory, NULL);
-    gDestroyDevice(device, NULL);
+    raw_FreeMemory(device, memory, NULL);
+    raw_DestroyDevice(device, NULL);
 }
 
 static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon) {
@@ -265,7 +265,7 @@ static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon)
     gGetPhysicalDeviceFormatProperties(physical, format, &first);
     VkFormatProperties3 wide = {.sType=VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
     VkFormatProperties2 second = {.sType=VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext=&wide};
-    gGetPhysicalDeviceFormatProperties2(physical, format, &second);
+    raw_GetPhysicalDeviceFormatProperties2(physical, format, &second);
     assert(first.linearTilingFeatures == second.formatProperties.linearTilingFeatures);
     assert(first.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     assert(wide.optimalTilingFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT);
@@ -279,7 +279,7 @@ static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon)
     VkPhysicalDeviceImageFormatInfo2 query = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
         .format=format,.type=VK_IMAGE_TYPE_2D,.tiling=VK_IMAGE_TILING_LINEAR,.usage=VK_IMAGE_USAGE_SAMPLED_BIT};
     VkImageFormatProperties2 answer = {.sType=VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
-    assert(gGetPhysicalDeviceImageFormatProperties2(physical, &query, &answer) == VK_ERROR_FORMAT_NOT_SUPPORTED);
+    assert(raw_GetPhysicalDeviceImageFormatProperties2(physical, &query, &answer) == VK_ERROR_FORMAT_NOT_SUPPORTED);
 #endif
     VkPhysicalDeviceMemoryProperties types;
     gGetPhysicalDeviceMemoryProperties(physical, &types);
@@ -291,11 +291,11 @@ static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon)
     VkDeviceCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount=1, .pQueueCreateInfos=&qci};
     VkDevice device;
-    assert(gCreateDevice(physical, &ci, NULL, &device) == VK_SUCCESS);
+    assert(raw_CreateDevice(physical, &ci, NULL, &device) == VK_SUCCESS);
     VkMemoryAllocateInfo over = {.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
         .allocationSize=types.memoryHeaps[0].size + 1};
     VkDeviceMemory rejected = VK_NULL_HANDLE;
-    assert(gAllocateMemory(device, &over, NULL, &rejected) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    assert(raw_AllocateMemory(device, &over, NULL, &rejected) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
     assert(!rejected);
     VkQueue q, same;
     gGetDeviceQueue(device, 0, 0, &q);
@@ -351,10 +351,10 @@ static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon)
         .imageType=VK_IMAGE_TYPE_2D, .format=VK_FORMAT_B8G8R8A8_UNORM, .extent={W,H,1},
         .mipLevels=1, .arrayLayers=1, .samples=VK_SAMPLE_COUNT_1_BIT, .tiling=VK_IMAGE_TILING_OPTIMAL,
         .usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
-    assert(gCreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
+    assert(raw_CreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
     gGetImageMemoryRequirements(device, image, &req);
     VkDeviceMemory image_memory = storage(device, &types, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    assert(gBindImageMemory(device, image, image_memory, 0) == VK_SUCCESS);
+    assert(raw_BindImageMemory(device, image, image_memory, 0) == VK_SUCCESS);
     assert(!share(image));
     hv_wayland_write(display, HM_SURFACE_ENABLE, HM_MAGIC, 4);
     uint32_t token = share(image);
@@ -408,13 +408,13 @@ static void exercise(HvWayland *display, struct hm_packet *packet, bool abandon)
         hv_arch_vulkan_write(gpu, HVK_REAP, HVK_MAGIC, 4);
     } else {
         gDestroyCommandPool(device, pool, NULL);
-        gDestroyImage(device, image, NULL);
+        raw_DestroyImage(device, image, NULL);
         assert(!share(image));
-        gFreeMemory(device, image_memory, NULL);
+        raw_FreeMemory(device, image_memory, NULL);
         gUnmapMemory(device, memory);
         gDestroyBuffer(device, buffer, NULL);
-        gFreeMemory(device, memory, NULL);
-        gDestroyDevice(device, NULL);
+        raw_FreeMemory(device, memory, NULL);
+        raw_DestroyDevice(device, NULL);
         assert(send_record(OP_Close, 0) == VK_SUCCESS);
     }
     hv_wayland_write(display, HM_SURFACE_REG, token, 4);
