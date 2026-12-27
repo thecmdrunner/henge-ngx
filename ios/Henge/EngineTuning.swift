@@ -28,7 +28,7 @@ enum EngineTuning {
         // Image loops measured on the M5 iPad (docs/image-paths.md). Each can be disabled in henge-env.txt.
         "HV_INDEXED_STREAMS": "1", // indexed SIMD loops used by vImage channel shuffles
         "HV_JIT_REFILL": "1",      // grouped byte reads used by the JPEG decoder
-        "HV_STATS": "10",      // seconds between engine stats lines in the log; 0 = off
+        "HV_STATS": "0",       // seconds between engine stats lines in the log; 0 = off, 10 in developer mode
         "HV_STATS_HASH": "0",  // 1 also walks the full translated-block table on the guest CPU thread
         // While scrolling: frames shown more than 25 ms apart, and what Henge did in that gap (core/scroll_trace.c). On by
         // default to find the stutters users still see (2026-12-10); a few lines per scroll, no cost while not scrolling.
@@ -45,6 +45,7 @@ enum EngineTuning {
         env["HV_HOT_LOOPS"] = hotLoops ? "1" : "0"
         if d.bool(forKey: wfiSpinKey) { env["HV_WFI_SPIN"] = "50" }
         if d.object(forKey: fastFlushKey) as? Bool == false { env["HV_FLUSH"] = "0" }
+        if d.bool(forKey: LinuxModel.developerKey) { env["HV_STATS"] = "10" }
         // GPU command trace: on while Documents/trace-on exists (it is checked every frame, so it can be toggled live).
         env["HV_PVG_TRACE_FILE"] = docs.appendingPathComponent("trace-on").path
         // Only an explicit clip path in henge-env.txt runs the lab benchmark. Clear any previous session's path.

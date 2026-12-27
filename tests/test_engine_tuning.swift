@@ -5,6 +5,8 @@ enum HengeLog {
     static func log(_ section: String, _ message: String) {}
 }
 
+enum LinuxModel { static let developerKey = "rove.developerMode" }
+
 @main
 struct TestEngineTuning {
     static func main() throws {
@@ -17,9 +19,9 @@ struct TestEngineTuning {
             try? FileManager.default.removeItem(at: docs)
         }
 
-        func check(_ expected: String) {
+        func check(_ expected: String, _ name: String = "HV_HOT_LOOPS") {
             EngineTuning.apply(preferences: prefs, documents: docs)
-            precondition(getenv("HV_HOT_LOOPS").map { String(cString: $0) } == expected)
+            precondition(getenv(name).map { String(cString: $0) } == expected)
         }
 
         let key = EngineTuning.hotLoopsKey
@@ -39,6 +41,9 @@ struct TestEngineTuning {
         try FileManager.default.removeItem(at: override)
         prefs.removeObject(forKey: key)
         check("1")
+        check("0", "HV_STATS")
+        prefs.set(true, forKey: LinuxModel.developerKey)
+        check("10", "HV_STATS")
         print("Engine tuning passed")
     }
 }
