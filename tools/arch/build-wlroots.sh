@@ -20,8 +20,10 @@ chroot devel bash -ec '
 tar -xzf /work/downloads/wlroots-0.20.2.tar.gz -C devel/tmp
 cd devel/tmp/wlroots-0.20.2
 patch -p1 < "$src/wlroots.patch"
+patch -p1 < "$src/wlroots-pixmap.patch"
 cp "$src"/{henge-composite.c,metal-*.h} render/pixman/
 cp "$src"/{henge-output.h,metal-wire.h} backend/headless/
+cp "$src/henge-pixmap.h" types/
 # Current libinput headers add a camera-cover switch unknown to wlroots 0.20.
 chroot /build/devel bash -ec '
     cd /tmp/wlroots-0.20.2

@@ -1,0 +1,65 @@
+--- a/include/wlr/types/wlr_linux_dmabuf_v1.h
++++ b/include/wlr/types/wlr_linux_dmabuf_v1.h
+@@ -27,4 +27,5 @@
+ 	struct {
+ 		struct wl_listener release;
++		void *henge_data; // mapped on first use
+ 	} WLR_PRIVATE;
+ };
+--- a/types/wlr_linux_dmabuf_v1.c
++++ b/types/wlr_linux_dmabuf_v1.c
+@@ -17,4 +17,5 @@
+ #include "render/drm_format_set.h"
+ #include "util/shm.h"
++#include "henge-pixmap.h"
+ 
+ #if WLR_HAS_DRM_BACKEND
+@@ -104,4 +105,8 @@
+ 
+ 	wlr_buffer_finish(wlr_buffer);
++	if (buffer->henge_data != NULL) {
++		munmap(buffer->henge_data,
++			(size_t)buffer->attributes.stride[0] * buffer->attributes.height);
++	}
+ 
+ 	if (buffer->resource != NULL) {
+@@ -120,7 +125,39 @@
+ }
+ 
++// Henge: these are memory files, so the Pixman renderer can read the name of
++// the texture that the client drew.
++static bool buffer_begin_data_ptr_access(struct wlr_buffer *wlr_buffer,
++		uint32_t flags, void **data, uint32_t *format, size_t *stride) {
++	struct wlr_dmabuf_v1_buffer *buffer =
++		dmabuf_v1_buffer_from_buffer(wlr_buffer);
++	const struct wlr_dmabuf_attributes *attribs = &buffer->attributes;
++	if (attribs->modifier != PIXMAP_MODIFIER ||
++			(flags & WLR_BUFFER_DATA_PTR_ACCESS_WRITE)) {
++		return false;
++	}
++	if (buffer->henge_data == NULL) {
++		void *map = mmap(NULL, (size_t)attribs->stride[0] * attribs->height,
++			PROT_READ, MAP_SHARED, attribs->fd[0], 0);
++		if (map == MAP_FAILED) {
++			wlr_log_errno(WLR_ERROR, "Failed to map a client's buffer");
++			return false;
++		}
++		buffer->henge_data = map;
++	}
++	*data = buffer->henge_data;
++	*format = attribs->format;
++	*stride = attribs->stride[0];
++	return true;
++}
++
++static void buffer_end_data_ptr_access(struct wlr_buffer *wlr_buffer) {
++	// Mapped for as long as the buffer lives.
++}
++
+ static const struct wlr_buffer_impl buffer_impl = {
+ 	.destroy = buffer_destroy,
+ 	.get_dmabuf = buffer_get_dmabuf,
++	.begin_data_ptr_access = buffer_begin_data_ptr_access,
++	.end_data_ptr_access = buffer_end_data_ptr_access,
+ };
+ 

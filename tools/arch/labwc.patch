@@ -30,3 +30,93 @@
 +		}
  		view_move_resize(view, new_geo);
  	}
+--- a/src/server.c
++++ b/src/server.c
+@@ -2,7 +2,10 @@
+-#define _POSIX_C_SOURCE 200809L
++#define _GNU_SOURCE
+ #include "config.h"
+ #include <assert.h>
++#include <drm_fourcc.h>
+ #include <signal.h>
++#include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ #include <sys/wait.h>
+ #include <wlr/backend/headless.h>
+@@ -25,4 +28,5 @@
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+ #include <wlr/types/wlr_input_method_v2.h>
++#include <wlr/types/wlr_linux_dmabuf_v1.h>
+ #include <wlr/types/wlr_linux_drm_syncobj_v1.h>
+ #include <wlr/types/wlr_output_power_management_v1.h>
+@@ -61,4 +65,5 @@
+ #include "decorations.h"
+ #include "desktop-entry.h"
++#include "henge-pixmap.h"
+ #include "idle.h"
+ #include "input/keyboard.h"
+@@ -310,4 +315,42 @@
+ 	}
+ 	return false;
++}
++
++/* Henge: only a sealed file cannot shrink under our mapping. */
++static bool
++check_pixmap(struct wlr_dmabuf_attributes *attribs, void *data)
++{
++	return attribs->n_planes == 1 && attribs->modifier == PIXMAP_MODIFIER
++		&& (attribs->format == DRM_FORMAT_ARGB8888
++			|| attribs->format == DRM_FORMAT_XRGB8888)
++		&& attribs->offset[0] == 0
++		&& attribs->stride[0] == pixmap_stride(attribs->width)
++		&& (fcntl(attribs->fd[0], F_GET_SEALS) & PIXMAP_SEALS) == PIXMAP_SEALS;
++}
++
++/* Henge: accept what clients draw with the host's GPU. See henge-pixmap.h. */
++static void
++init_pixmaps(void)
++{
++	struct stat card;
++	struct wlr_linux_dmabuf_feedback_v1 feedback = {0};
++	if (!getenv("HENGE_METAL") || stat("/dev/dri/card0", &card)) {
++		return;
++	}
++	feedback.main_device = card.st_rdev;
++	struct wlr_linux_dmabuf_feedback_v1_tranche *tranche =
++		wlr_linux_dmabuf_feedback_add_tranche(&feedback);
++	if (tranche) {
++		tranche->target_device = card.st_rdev;
++		wlr_drm_format_set_add(&tranche->formats, DRM_FORMAT_ARGB8888, PIXMAP_MODIFIER);
++		wlr_drm_format_set_add(&tranche->formats, DRM_FORMAT_XRGB8888, PIXMAP_MODIFIER);
++		/* Version 4 leads clients to the device's render node. It has none. */
++		struct wlr_linux_dmabuf_v1 *dmabuf =
++			wlr_linux_dmabuf_v1_create(server.wl_display, 3, &feedback);
++		if (dmabuf) {
++			wlr_linux_dmabuf_v1_set_check_dmabuf_callback(dmabuf, check_pixmap, NULL);
++		}
++	}
++	wlr_linux_dmabuf_feedback_v1_finish(&feedback);
+ }
+ 
+@@ -333,4 +376,13 @@
+ 	}
+ #endif
++
++	/* Henge: others would take it for an ordinary GPU's. */
++	if (!strcmp(iface->name, "zwp_linux_dmabuf_v1")) {
++		pid_t pid = 0;
++		wl_client_get_credentials((struct wl_client *)client, &pid, NULL, NULL);
++		if (!pixmap_client(pid)) {
++			return false;
++		}
++	}
+ 
+ 	uint32_t iface_id = parse_privileged_interface(iface->name);
+@@ -584,5 +636,5 @@
+ 			server.renderer);
+ 	} else {
+-		wlr_log(WLR_DEBUG, "unable to initialize dmabuf");
++		init_pixmaps();
+ 	}
+ 
