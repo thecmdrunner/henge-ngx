@@ -9,6 +9,7 @@ struct OmarchyResources: Equatable, Sendable {
     static let pointerKey = "henge.omarchy.capturePointer"
     static let touchKey = "henge.omarchy.touchScreen"
     static let hintsKey = "henge.omarchy.controlHints"
+    static let batteryKey = "rove.optimizeBattery"
 
     static let memoryChoices = 2...16
     // The Omarchy kernel was built with CONFIG_NR_CPUS=4.
@@ -23,6 +24,12 @@ struct OmarchyResources: Equatable, Sendable {
     init(memoryGB: Int, cpus: Int) {
         self.memoryGB = Self.memoryChoices.contains(memoryGB) ? memoryGB : Self.defaultMemoryGB
         self.cpus = Self.cpuChoices.contains(cpus) ? cpus : Self.defaultCPUs
+    }
+
+    /// Whether to trade 120 Hz for battery life. iPadOS holds the screen at 60 in Low Power Mode anyway.
+    static func savesBattery(_ defaults: UserDefaults = .standard,
+                             lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled) -> Bool {
+        lowPower || defaults.bool(forKey: batteryKey)
     }
 
     static func load(from defaults: UserDefaults = .standard) -> Self {

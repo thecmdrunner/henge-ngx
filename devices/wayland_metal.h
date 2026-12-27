@@ -19,6 +19,8 @@ void hv_wayland_set_layer(HvWayland *display, void *layer);
 void hv_wayland_set_resize_irq(HvWayland *display, void (*irq)(void *, int), void *context);
 /* Before the guest runs: called on each refresh at 120 Hz that a frame waits for. */
 void hv_wayland_set_hurry(HvWayland *display, void (*hurry)(void *), void *context);
+/* Never faster than 60 Hz, which also lets the guest rest on slow CPUs. Any thread, any time. */
+void hv_wayland_save_battery(HvWayland *display, int saving);
 void hv_wayland_resize(HvWayland *display, uint32_t width, uint32_t height, uint32_t scale);
 int hv_wayland_snapshot(HvWayland *display, uint8_t *bgra, size_t bytes, uint32_t *width, uint32_t *height);
 /* A finger, pointer or key moved: the screen may refresh faster for a moment. */

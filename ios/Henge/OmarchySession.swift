@@ -192,6 +192,7 @@ final class OmarchySession {
         device.isBatteryMonitoringEnabled = true
         var host = OmarchyHostStatus()
         var cable = OmarchyCable()
+        var saving: Bool?
         HengeLog.logFootprint("omarchy-start")
         defer {
             monitorSleep = nil
@@ -226,6 +227,10 @@ final class OmarchySession {
             if active && phase == .running {
                 host.update(device)
                 cable.update()
+                if saving != OmarchyResources.savesBattery() {
+                    saving = OmarchyResources.savesBattery()
+                    henge_vm_arch_save_battery(saving == true ? 1 : 0)
+                }
             } else {
                 host = OmarchyHostStatus()
             }

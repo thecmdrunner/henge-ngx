@@ -286,6 +286,16 @@ static void test_refresh(HvWayland *gpu) {
     usleep(30000);
     assert(raised && hv_wayland_read(gpu, HM_REFRESH_PERIOD, 4) == 8333333);
     hv_wayland_write(gpu, HM_REFRESH, 0, 4);
+    hv_wayland_save_battery(gpu, 1); /* unless that is to save the battery, even while it runs */
+    hurried = 0;
+    hv_wayland_input(gpu);
+    assert(animate(gpu, 20, 0) == 16666666 && hurried <= 1);
+    for (int i = 0; i < 3; i++) { /* A bumpy animation meanwhile is no reason to wait longer afterwards. */
+        animate(gpu, 40, 0);
+        animate(gpu, 20, 2);
+    }
+    hv_wayland_save_battery(gpu, 0);
+    assert(animate(gpu, 100, 0) == 8333333);
     for (int i = 0; i < 8; i++) { /* but not for frames that keep missing it */
         hv_wayland_write(gpu, HM_REFRESH, 9000, 4);
         usleep(30000);

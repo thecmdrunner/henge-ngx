@@ -40,6 +40,10 @@ import Foundation
         precondition(defaults.integer(forKey: "henge.arch.memoryGB") == 5)
         precondition(defaults.integer(forKey: "henge.arch.cpus") == 3)
         precondition(defaults.integer(forKey: "henge.cpus") == 6)
+        precondition(!OmarchyResources.savesBattery(defaults, lowPower: false)) // off until asked for
+        precondition(OmarchyResources.savesBattery(defaults, lowPower: true))
+        defaults.set(true, forKey: OmarchyResources.batteryKey)
+        precondition(OmarchyResources.savesBattery(defaults, lowPower: false))
         print("Omarchy defaults, 60 combinations, invalid settings and guest isolation passed")
     }
 }

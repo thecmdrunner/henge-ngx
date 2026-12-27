@@ -115,6 +115,7 @@ struct ArchTrackpad: UIViewRepresentable {
                   let p = ArchPointer.position(location, in: bounds, metal: metal) else { return }
             henge_vm_pointer_at(p.x, p.y)
             pointed = CACurrentMediaTime()
+            guard !OmarchyResources.savesBattery() else { pace?.isPaused = true; return }
             if pace == nil {
                 pace = CADisplayLink(target: self, selector: #selector(refreshed))
                 pace?.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)

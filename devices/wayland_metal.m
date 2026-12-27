@@ -118,6 +118,7 @@ enum { LED = 32 };
     _Atomic int drawing, showing; /* frames the guest sent, and frames on their way to the screen */
     _Atomic double input; /* when a finger or pointer last moved */
     _Atomic double slowUntil; /* frames too heavy for 120 Hz */
+    _Atomic bool saving; /* 60 Hz at most, for the battery */
     double cost; /* recent seconds of guest work for a frame */
     int slowFrames; /* in a row on the GPU */
     _Atomic bool lost;
@@ -626,14 +627,20 @@ static int refresh(HengeWaylandDisplay *d, double period, double when) {
 - (int)wanted {
     HengeWaylandDisplay *d = display;
     double now = CACurrentMediaTime();
-    return d && now > d->slowUntil && (keepsUp || now - d->input < (rate > 60 ? 1 : 0.25)) ? 120 : 60;
+    return d && !d->saving && now > d->slowUntil && (keepsUp || now - d->input < (rate > 60 ? 1 : 0.25)) ? 120 : 60;
 }
 
 - (void)count:(BOOL)frame at:(double)now slow:(BOOL)slow {
+    HengeWaylandDisplay *d = display;
+    if (d->saving) { /* 60 Hz by choice says nothing about 120 */
+        keepsUp = NO;
+        ticks = frames = 0;
+        d->moved = 0;
+        return;
+    }
     ticks++;
     frames += frame;
     if (!(slow && keepsUp) && ticks < rate / 2) return;
-    HengeWaylandDisplay *d = display;
     uint64_t moved = atomic_exchange(&d->moved, 0);
     BOOL full = !slow && frames * 10 >= ticks * 9 && moved < (uint64_t)frames * (4u << 20);
     ticks = frames = 0;
@@ -796,6 +803,11 @@ void hv_wayland_set_hurry(HvWayland *display, void (*hurry)(void *), void *conte
     if (!d) return;
     d->hurryContext = context;
     d->hurry = hurry;
+}
+
+void hv_wayland_save_battery(HvWayland *display, int saving) {
+    HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
+    if (d) d->saving = saving;
 }
 
 void hv_wayland_resize(HvWayland *display, uint32_t width, uint32_t height, uint32_t scale) {

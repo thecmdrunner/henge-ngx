@@ -495,6 +495,12 @@ void henge_vm_arch_resize(uint32_t width, uint32_t height, uint32_t scale) {
     unlock_arch_link();
 }
 
+void henge_vm_arch_save_battery(int saving) {
+    if (!lock_arch_link()) return;
+    hv_wayland_save_battery(hv_vm_board()->wayland, saving);
+    unlock_arch_link();
+}
+
 void henge_vm_arch_frames(const char *path) {
     if (!lock_arch_link()) return;
     hv_wayland_trace(hv_vm_board()->wayland, path);

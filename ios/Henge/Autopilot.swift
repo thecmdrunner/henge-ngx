@@ -31,6 +31,7 @@ import UIKit
 ///   scroll N MS        N pixels a second, 120 times a second
 ///   frames [NAME]      start timing Linux's frames, or stop and write them to Documents/NAME as CSV
 ///   env NAME [VALUE]   set (or unset) an engine environment setting for the next start
+///   battery 0|1        the Optimize battery switch, which stays as it was left
 ///   log TEXT           a marker in henge.log
 ///   exit               quit Rove
 /// Each command is written to henge.log as it runs, so the log has the timeline.
@@ -219,6 +220,8 @@ enum Autopilot {
         case "frames":
             henge_vm_arch_frames(arg.isEmpty ? nil : docs.appendingPathComponent(arg).path)
             HengeLog.log("autopilot", HengeLog.processPowerCounters())
+        case "battery": // "battery 1": the Optimize battery switch
+            UserDefaults.standard.set(arg == "1", forKey: OmarchyResources.batteryKey)
         case "unattended":
             unattended = true
         case "wait":

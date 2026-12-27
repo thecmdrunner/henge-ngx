@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(JITCoordinator.autoEnableKey) private var startsItself = LoopbackVPN.isBuiltIn
     @AppStorage(OmarchyResources.retinaKey) private var sharp = true
     @AppStorage(OmarchyResources.touchKey) private var touchScreen = true
+    @AppStorage(OmarchyResources.batteryKey) private var optimizeBattery = false
     @AppStorage(OmarchyResources.soundKey) private var sound = true
     @AppStorage(OmarchyClipboardSync.enabledKey) private var clipboard = true
     @AppStorage(HardwareMouse.speedKey) private var pointerSpeed = 1.0
@@ -41,6 +42,13 @@ struct SettingsView: View {
                     NavigationLink("Mouse and trackpad") { pointer }
                 } header: { Text("Using it") } footer: {
                     Text("Tap with four fingers for the keyboard and the power button. Files in the Files app under Rove › Shared are in Linux too. If the \(Device.name) keeps asking about pasting, set Paste from Other Apps to Allow in Settings › Apps › Rove.")
+                        .foregroundStyle(Theme.muted)
+                }
+                .listRowBackground(Theme.raised)
+                Section {
+                    Toggle("Optimize battery", isOn: $optimizeBattery)
+                } header: { Text("Battery") } footer: {
+                    Text("Motion in Linux stays at 60 frames a second, so it takes less power and looks a little less smooth. Low Power Mode on the \(Device.name) does the same.")
                         .foregroundStyle(Theme.muted)
                 }
                 .listRowBackground(Theme.raised)

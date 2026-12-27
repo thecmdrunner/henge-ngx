@@ -223,6 +223,7 @@ int henge_vm_arch_metal(void);
 int henge_vm_arch_painted(void);
 /* Wayland logical size and integer output scale (1 or 2). */
 void henge_vm_arch_resize(uint32_t width, uint32_t height, uint32_t scale);
+void henge_vm_arch_save_battery(int saving); /* the screen at 60 Hz, Linux on slow CPUs when it can */
 /* NULL starts timing frames, a path stops and writes them there as CSV. For testing. */
 void henge_vm_arch_frames(const char *path);
 int henge_vm_arch_controls(int hidden);
