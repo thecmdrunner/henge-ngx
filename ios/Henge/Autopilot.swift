@@ -25,6 +25,7 @@ import UIKit
 ///   exit               quit Henge
 ///   omarchy            install Omarchy from Documents/Henge-Omarchy-ARM.zip if needed, then start it once JIT is on
 ///   omarchy-set MEM CPUS   Omarchy's memory (GB) and CPUs for its next start
+///   unattended         Omarchy goes on under system alerts, which otherwise pause it until somebody answers
 ///   chord CODE CODE…   Linux key codes held together (125 is Super, 42 Shift, 57 Space, 28 Return)
 ///   at X Y             the Linux pointer to a fraction of the screen (0 to 1); tap: a click where it is
 ///   touch X Y          a finger's tap on the Linux touchscreen, as a fraction of the screen (0 to 1)
@@ -33,6 +34,9 @@ import UIKit
 /// Each command is written to henge.log as it runs, so the log has the timeline.
 enum Autopilot {
     private static let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+
+    /// Set by the unattended command, before Omarchy starts.
+    @MainActor private(set) static var unattended = false
 
     /// Launched for testing: by environment, or by a one-time file (used up here).
     static let enabled: Bool = {
@@ -159,6 +163,8 @@ enum Autopilot {
                 let half = (v[2] + (v[3] - v[2]) * t) / 2
                 return [CGPoint(x: v[0] - half, y: v[1]), CGPoint(x: v[0] + half, y: v[1])]
             }
+        case "unattended":
+            unattended = true
         case "wait":
             try? await Task.sleep(nanoseconds: UInt64((Double(arg) ?? 0) * 1e9))
         case "type":

@@ -156,7 +156,7 @@ struct OmarchySessionView: View {
                     Button("Back to Machines", action: close).buttonStyle(.borderedProminent)
                 }
             case .running, .paused, .stopping:
-                OmarchyConsole(session: session, active: scenePhase == .active)
+                OmarchyConsole(session: session, active: active(scenePhase))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -165,12 +165,17 @@ struct OmarchySessionView: View {
         .statusBarHidden(Device.isPad)
         .persistentSystemOverlays(.hidden)
         .task {
-            session.sceneChanged(active: scenePhase == .active)
+            session.sceneChanged(active: active(scenePhase))
             await session.run(source: source, close: close)
         }
         .onChange(of: scenePhase) { _, phase in
-            session.sceneChanged(active: phase == .active)
+            session.sceneChanged(active: active(phase))
         }
+    }
+
+    /// An unattended test goes on under a system alert, which leaves the app on screen but inactive.
+    private func active(_ phase: ScenePhase) -> Bool {
+        phase == .active || (phase == .inactive && Autopilot.unattended)
     }
 }
 
