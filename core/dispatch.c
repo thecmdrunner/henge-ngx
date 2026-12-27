@@ -1070,6 +1070,7 @@ static int wait_for_interrupt(HvCpu *cpu) {
     /* Sleep until the next timer event or until a device thread has work for us. */
     hv_big_unlock(m); /* let the other CPUs run while this one sleeps */
     park(cpu);
+    if (m->cpu_became_idle) m->cpu_became_idle();
     /* A thread on another CPU often has something for this one microseconds later
        (a pipe, a Mach message: macOS is made of these), and waking a sleeping host
        thread takes far longer than that: watch for it a little first. HV_WFI_SPIN: microseconds. */

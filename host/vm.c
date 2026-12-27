@@ -181,7 +181,7 @@ static void (*extra_poll)(void);
 static void (*exit_cb)(int);
 static pthread_t secondary_threads[HV_MAX_CPUS], kicker;
 static int secondary_started[HV_MAX_CPUS], kicker_started;
-static _Atomic int kicker_stopped, kicker_waiting;
+static _Atomic int kicker_stopped, kicker_waiting, kicker_timing;
 static pthread_mutex_t kicker_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t kicker_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t primary_thread;
@@ -653,6 +653,18 @@ static void wake_kicker(void) {
     pthread_mutex_unlock(&kicker_mu);
 }
 
+/* The last CPU goes to sleep: the kicker need not wake the core once more for its millisecond. At most every 4 ms, so
+   that CPUs handing work to each other do not signal it each time. */
+static void rest_kicker(void) {
+    static _Atomic uint64_t rested;
+    if (!atomic_load(&kicker_timing) || any_cpu_active()) return;
+    uint64_t now = mach_absolute_time(), last = atomic_load(&rested);
+    if (now - last < 4 * 24000 || !atomic_compare_exchange_strong(&rested, &last, now)) return;
+    pthread_mutex_lock(&kicker_mu);
+    pthread_cond_signal(&kicker_cv);
+    pthread_mutex_unlock(&kicker_mu);
+}
+
 static void stop_kicker(void) {
     atomic_store(&kicker_stopped, 1);
     wake_kicker();
@@ -697,7 +709,11 @@ static void *kicker_thread(void *unused) {
             pthread_mutex_unlock(&kicker_mu);
             if (atomic_load(&kicker_stopped)) break;
         }
-        usleep(1000);
+        pthread_mutex_lock(&kicker_mu);
+        atomic_store(&kicker_timing, 1);
+        if (nudge || any_cpu_active()) pthread_cond_timedwait_relative_np(&kicker_cv, &kicker_mu, &(struct timespec){0, NSEC_PER_MSEC});
+        atomic_store(&kicker_timing, 0);
+        pthread_mutex_unlock(&kicker_mu);
         /* Keep the display nudge with this run. A delayed block could wake a later sleeping Mac. */
         if (nudge && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= nudge) {
             nudge = 0;
@@ -1394,6 +1410,7 @@ int hv_vm_start(int cpu0, void (*on_exit)(int reason), const char *consume_save)
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8u << 20);
     m.cpu_became_active = wake_kicker;
+    m.cpu_became_idle = rest_kicker;
     atomic_store(&kicker_stopped, 0);
     /* Publish all join handles before CPU 0 can reach its exit callback. */
     for (int i = 1; i < ncpus; i++) {

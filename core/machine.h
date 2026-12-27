@@ -493,6 +493,7 @@ typedef struct HvMachine {
     pthread_cond_t big_cv;
     uint64_t big_next, big_serving;
     void (*cpu_became_active)(void); /* host timer thread may be parked with every guest CPU idle */
+    void (*cpu_became_idle)(void);   /* asleep in WFI: the host timer thread may rest */
     int stats_interval;  /* seconds between --stats lines, 0 = off */
     /* --profile: host PCs of the CPU thread sampled every millisecond, drained by the stats line. */
     uint64_t *prof;
