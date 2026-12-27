@@ -24,6 +24,7 @@ void henge_vm_arch_status(const char *zone, int percent, int plugged, int therma
 /* Pass NULL to request the guest's text. Poll while the action is visible.
    0 pending, 1 complete (free any returned text), -2 empty, -3 too long,
    -1 unavailable. A later request always supersedes the earlier one. */
+uint32_t henge_vm_arch_copies(void); /* changes with each copy in Linux; 0: cannot tell */
 uint64_t henge_vm_arch_clipboard_begin(const char *text);
 int henge_vm_arch_clipboard_result(uint64_t ticket, char **text);
 void henge_vm_arch_clipboard_cancel(uint64_t ticket);
@@ -219,9 +220,9 @@ int henge_vm_arch_painted(void);
 /* Wayland logical size and integer output scale (1 or 2). */
 void henge_vm_arch_resize(uint32_t width, uint32_t height, uint32_t scale);
 int henge_vm_arch_controls(int hidden);
-/// How many frames have gone to it.
 /* 0 takes Linux's network cable out, 1 puts it back in. */
 void henge_vm_arch_network(int up);
+/// How many frames have gone to it.
 uint64_t henge_vm_gpu_frames(void);
 /* 1 while the Mac has its display off (it turns it off after some idle minutes, 2 on battery); any input from the
    iPad turns it on again. */

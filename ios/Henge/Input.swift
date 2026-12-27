@@ -67,6 +67,7 @@ struct KeyboardCatcher: UIViewRepresentable {
             guard window != nil else { return }
             // Sheets, alerts and iPadOS itself take the keyboard, and nothing says when they are done with it.
             watch = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.takeKeyboard() }
+            watch?.tolerance = 0.25
         }
 
         private var watch: Timer?

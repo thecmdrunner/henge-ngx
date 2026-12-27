@@ -176,6 +176,7 @@ final class OmarchySession {
             throw OmarchyInstaller.Failure(String(cString: error))
         }
         phase = .running
+        OmarchyClipboardSync.guestCopies = henge_vm_arch_copies
         HardwareMouse.shared.start()
         UIApplication.shared.isIdleTimerDisabled = true
     }
@@ -190,8 +191,8 @@ final class OmarchySession {
         let wasMonitoring = device.isBatteryMonitoringEnabled
         device.isBatteryMonitoringEnabled = true
         var host = OmarchyHostStatus()
-        HengeLog.logFootprint("omarchy-start")
         var cable = OmarchyCable()
+        HengeLog.logFootprint("omarchy-start")
         defer {
             monitorSleep = nil
             device.isBatteryMonitoringEnabled = wasMonitoring
@@ -224,8 +225,8 @@ final class OmarchySession {
             if active || henge_vm_state() == 4 { endBackgroundTask() }
             if active && phase == .running {
                 host.update(device)
-            } else {
                 cable.update()
+            } else {
                 host = OmarchyHostStatus()
             }
             if active && ContinuousClock.now >= nextSample {
@@ -241,14 +242,13 @@ final class OmarchySession {
             // idle period. Recheck if the scene changed during pause/resume.
             if active && henge_vm_state() == 4 && !resumeFailed { continue }
             let delay: Duration = phase == .stopping || (!active && phase != .paused) ? .milliseconds(100) : .seconds(1)
-            let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
+            let wait = Task<Void, Never> { try? await Task.sleep(for: delay, tolerance: delay / 4) }
             monitorSleep = wait
             await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
         }
     }
 }
 
-/// Reuse the session monitor's wakeups. A fresh sample after resume keeps
 /// Without a network on the iPad, programs in Linux see a working cable and nobody at the other end, so they try again
 /// every few seconds. After half a minute take the cable out, so they wait. It goes back in as soon as there is a network.
 private struct OmarchyCable {
@@ -265,6 +265,7 @@ private struct OmarchyCable {
     }
 }
 
+/// Reuse the session monitor's wakeups. A fresh sample after resume keeps
 /// time spent suspended out of the CPU readout in the Wayland panel.
 private struct OmarchyHostStatus {
     private var wall: UInt64 = 0

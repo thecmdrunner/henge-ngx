@@ -1,7 +1,7 @@
 import Foundation
 
 @MainActor final class World {
-    var count = 1, device: String?, guest: String?, up = true, reads = 0, writes = 0, sends = 0
+    var count = 1, device: String?, guest: String?, up = true, reads = 0, writes = 0, sends = 0, fetches = 0
     var during: (() -> Void)?
     func copy(_ text: String?) { device = text; count += 1 }
     var boot: UInt64 = 1
@@ -13,6 +13,7 @@ import Foundation
             guard self.up else { return .unavailable }
             defer { self.during?(); self.during = nil }
             if let text { self.sends += 1; self.guest = text; return .done(nil) }
+            self.fetches += 1
             return .done(self.guest)
         })
 }
@@ -58,6 +59,20 @@ import Foundation
         w.guest = "from Omarchy"; await w.step(); w.guest = nil; w.boot = 3; w.up = false
         await w.step(); w.up = true; await w.step(); await w.step()
         check("also when it came from Linux, once Linux is up", w.guest == "from Omarchy" && w.device == "from Omarchy")
+
+        var copies: UInt32 = 1
+        OmarchyClipboardSync.guestCopies = { copies }
+        w = World(); w.copy(nil); w.guest = "first"
+        for _ in 0..<5 { await w.step() }
+        check("fetched once while Linux copies nothing", w.fetches == 1 && w.device == "first")
+        w.guest = "second"; copies += 1; w.up = false; await w.step(); w.up = true
+        for _ in 0..<5 { await w.step() }
+        check("fetched again after a copy in Linux, also when it had no answer at first", w.fetches == 2 && w.device == "second")
+        w.guest = "third"; copies += 1; w.during = { w.guest = "fourth"; copies += 1 }
+        for _ in 0..<5 { await w.step() }
+        check("a copy in Linux during a fetch isn't lost", w.device == "fourth")
+        w.copy("from iPad"); await w.step()
+        check("the device's text still goes out", w.guest == "from iPad")
         exit(failed == 0 ? 0 : 1)
     }
 }

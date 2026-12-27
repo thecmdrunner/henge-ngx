@@ -254,6 +254,21 @@ static void check_arch_link(void) {
     check("host status includes CPU, heat and battery",
           hv_arch_link_read(d, HH_STATUS * 4, 4) == (73 | HH_CHARGING | (2 << HH_THERMAL_SHIFT) | (136 << HH_CPU_SHIFT) | HH_DARK) &&
           !strcmp(mail->timezone, "Europe/Berlin"));
+    check("no copy count from an older helper", !henge_vm_arch_copies());
+    hv_arch_link_write(d, HH_COPIED * 4, 1, 4);
+    uint32_t copies = henge_vm_arch_copies();
+    hv_arch_link_write(d, HH_COPIED * 4, 1, 4);
+    check("each copy in Linux changes the count", copies && henge_vm_arch_copies() != copies);
+    copies = henge_vm_arch_copies();
+    hv_arch_link_write(d, HH_COPIED * 4, 0, 4);
+    check("no count when the helper cannot tell", !henge_vm_arch_copies());
+    hv_arch_link_write(d, HH_READY * 4, HH_MAGIC, 4);
+    hv_arch_link_write(d, HH_COPIED * 4, 1, 4);
+    check("a restarted helper never repeats a count", henge_vm_arch_copies() && henge_vm_arch_copies() != copies);
+    henge_vm_arch_network(0);
+    check("Linux's cable comes out", b->net && !b->net->vio.config[6]);
+    henge_vm_arch_network(1);
+    check("and goes back in", b->net && b->net->vio.config[6] == 1);
     const char message[] = "line one\nGrüße\n";
     char *text = NULL;
     uint64_t send = henge_vm_arch_clipboard_begin(message);

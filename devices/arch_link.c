@@ -15,6 +15,8 @@ struct HvArchLink {
     int controls, request;
     int swap_left, chord_swap;
     unsigned held_left;
+    int watching;
+    uint32_t copies;
     char *reply;
 };
 
@@ -54,6 +56,7 @@ void hv_arch_link_write(void *opaque, uint64_t offset, uint64_t value, unsigned 
     if (size != 4) return;
     if (offset == HH_READY * 4) {
         d->ready = value == HH_MAGIC;
+        d->watching = 0;
         if (!d->ready) d->request = HH_SHOWN;
         return;
     }
@@ -65,6 +68,11 @@ void hv_arch_link_write(void *opaque, uint64_t offset, uint64_t value, unsigned 
     if (offset == HH_ALT_SUPER * 4) {
         if (d->ready && (value == HH_KEYS_NORMAL || value == HH_SWAP_LEFT_ALT_SUPER))
             d->swap_left = value == HH_SWAP_LEFT_ALT_SUPER;
+        return;
+    }
+    if (offset == HH_COPIED * 4) {
+        d->watching = d->ready && value;
+        if (d->watching && ++d->copies == 0) ++d->copies;
         return;
     }
     if (!d->sequence || value != d->sequence || d->result) return;
@@ -97,6 +105,8 @@ int hv_arch_link_controls(HvArchLink *d, int hidden) {
     d->request = 0;
     return request;
 }
+
+uint32_t hv_arch_link_copies(HvArchLink *d) { return d->watching ? d->copies : 0; }
 
 /* Keep the same mapping until both physical keys are up. The panel can
    change the preference during a drag or between the two key presses. */

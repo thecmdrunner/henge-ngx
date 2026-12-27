@@ -6,6 +6,9 @@ import Foundation
     static let enabledKey = "henge.omarchy.syncClipboard"
     nonisolated static let maxBytes = 1 << 20
 
+    /// Changes with each copy in Linux, or 0 when its helper cannot tell. OmarchySession connects it.
+    static var guestCopies: @MainActor () -> UInt32 = { 0 }
+
     enum Reply: Equatable { case done(String?), unavailable }
 
     struct Board {
@@ -22,6 +25,7 @@ import Foundation
     private var shared: String?
     private var unsent: String?
     private var guest: UInt64?
+    private var fetched: UInt32 = 0
 
     init(board: Board, exchange: @escaping @MainActor (String?) async -> Reply) {
         self.board = board
@@ -38,6 +42,7 @@ import Foundation
             // A fresh Linux has an empty clipboard, so give it the shared text again.
             if unsent == nil { unsent = shared }
             shared = nil
+            fetched = 0
             self.guest = guest
         }
         let change = board.changeCount()
@@ -51,7 +56,11 @@ import Foundation
             unsent = nil
             return
         }
-        guard case .done(let text?) = await exchange(nil), text != shared else { return }
+        let copies = Self.guestCopies()
+        if copies != 0 && copies == fetched { return }
+        guard case .done(let text) = await exchange(nil) else { return }
+        fetched = copies
+        guard let text, text != shared else { return }
         // A copy made here during the exchange is newer. The next step sends it.
         guard board.changeCount() == seen else { return }
         shared = text

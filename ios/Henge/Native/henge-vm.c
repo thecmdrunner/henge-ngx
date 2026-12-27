@@ -516,6 +516,14 @@ void henge_vm_arch_status(const char *zone, int percent, int plugged, int therma
     unlock_arch_link();
 }
 
+uint32_t henge_vm_arch_copies(void) {
+    HvArchLink *d = lock_arch_link();
+    if (!d) return 0;
+    uint32_t copies = hv_arch_link_copies(d);
+    unlock_arch_link();
+    return copies;
+}
+
 uint64_t henge_vm_arch_clipboard_begin(const char *text) {
     HvArchLink *d = lock_arch_link();
     if (!d) return 0;
