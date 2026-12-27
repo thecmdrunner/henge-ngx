@@ -20,6 +20,8 @@ void hv_wayland_set_resize_irq(HvWayland *display, void (*irq)(void *, int), voi
 void hv_wayland_resize(HvWayland *display, uint32_t width, uint32_t height, uint32_t scale);
 int hv_wayland_snapshot(HvWayland *display, uint8_t *bgra, size_t bytes, uint32_t *width, uint32_t *height);
 void hv_wayland_drain(HvWayland *display);
+/* Frame timing for tests: NULL starts recording, a path stops and writes CSV. */
+void hv_wayland_trace(HvWayland *display, const char *path);
 uint32_t hv_wayland_share_texture(HvWayland *display, void *texture);
 void hv_wayland_unshare_texture(HvWayland *display, uint32_t token);
 

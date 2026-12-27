@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <stdatomic.h>
+#include <unistd.h>
 #include "wayland_metal.h"
 #include "../tools/arch/metal-wire.h"
 
@@ -39,6 +40,21 @@ static NSString *const source =
 
 enum { MAX_SURFACES = 48 };
 
+/* Frame timing, on request only. One record per frame, written out as CSV:
+   when the guest's first packet and its present arrived, how long the guest
+   waited in our registers, and when the frame was encoded, done and shown. */
+enum { TRACE_FRAMES = 1 << 14 };
+struct frame_trace {
+    double first, submit, encoded, drawable, done, shown;
+    double stall, import;
+    uint32_t packets, imports;
+    uint64_t bytes;
+};
+struct trace {
+    _Atomic uint32_t count;
+    struct frame_trace open, frames[TRACE_FRAMES];
+};
+
 @interface HengeWaylandDisplay : NSObject {
 @public
     uint8_t *upload;
@@ -59,6 +75,7 @@ enum { MAX_SURFACES = 48 };
     BOOL listening;
     BOOL initialized;
     uint64_t frames, rectangles, bytes, imports, importedBytes;
+    struct trace *_Atomic tracer; /* never freed while the display exists */
 }
 @property(atomic, strong) CAMetalLayer *layer;
 @end
@@ -120,21 +137,25 @@ static bool has_picture(id<MTLTexture> texture) {
     return lit > GRID * GRID / 2;
 }
 
-- (void)present:(id<MTLCommandBuffer>)cb {
+- (void)present:(id<MTLCommandBuffer>)cb trace:(struct frame_trace *)trace {
     CAMetalLayer *target = self.layer;
     if (!target || closing) return;
     CGSize size = CGSizeMake(desktop.width, desktop.height);
     if (!CGSizeEqualToSize(target.drawableSize, size)) target.drawableSize = size;
+    double asked = trace ? CACurrentMediaTime() : 0;
     id<CAMetalDrawable> drawable = [target nextDrawable];
+    if (trace) trace->drawable = CACurrentMediaTime() - asked;
     if (!drawable || target != self.layer || drawable.texture.width != desktop.width ||
         drawable.texture.height != desktop.height) return;
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     [blit copyFromTexture:desktop toTexture:drawable.texture];
     [blit endEncoding];
+    if (trace) [drawable addPresentedHandler:^(id<MTLDrawable> d) { trace->shown = d.presentedTime; }];
     [cb presentDrawable:drawable];
 }
 
-- (void)render:(id<MTLBuffer>)packet count:(uint32_t)count present:(BOOL)present slot:(int)slot {
+- (void)render:(id<MTLBuffer>)packet count:(uint32_t)count present:(BOOL)present slot:(int)slot
+         trace:(struct frame_trace *)trace {
     if (closing || failed) { dispatch_semaphore_signal(slots); return; }
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!cb) { failed = true; dispatch_semaphore_signal(slots); return; }
@@ -169,10 +190,12 @@ static bool has_picture(id<MTLTexture> texture) {
         if (!frames++) fprintf(stderr, "henge: Wayland composed on Metal (%zux%zu)\n",
                                (size_t)desktop.width, (size_t)desktop.height);
         active = true;
-        [self present:cb];
+        [self present:cb trace:trace];
     }
+    if (trace) trace->encoded = CACurrentMediaTime();
     id<MTLTexture> shown = present && initialized && !painted ? desktop : nil;
     [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+        if (trace) trace->done = CACurrentMediaTime();
         if (shown && has_picture(shown)) self->painted = true;
         if (buffer.status == MTLCommandBufferStatusError) {
             fprintf(stderr, "henge: Wayland Metal error: %s\n", buffer.error.localizedDescription.UTF8String);
@@ -376,7 +399,14 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
     }
     if (off >= HM_SURFACE_REG && off <= HM_SURFACE_READ) {
         unsigned slot = (unsigned)(off - HM_SURFACE_REG) / 4;
+        struct trace *t = d->tracer;
+        double began = t ? CACurrentMediaTime() : 0;
         uint32_t bytes = import_texture(d, (uint32_t)value, slot);
+        if (t) {
+            if (!t->open.first) t->open.first = began;
+            t->open.import += CACurrentMediaTime() - began;
+            t->open.imports++;
+        }
         if (slot == HM_SLOTS) d->readback = bytes;
         else d->cached[slot] = bytes;
         return;
@@ -387,6 +417,8 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
     if (slot >= 0) {
         if (!length || (length & 3) || length > HM_SLOT_BYTES || (value & HM_PRESENT)) return;
     } else if (length < sizeof(struct hm_packet) || length > HM_CAPACITY) return;
+    struct trace *t = d->tracer;
+    double began = t ? CACurrentMediaTime() : 0;
     @autoreleasepool {
         /* No Metal work ever keeps a guest pointer. Bound the outstanding
            copies even if the display is blocked or offscreen. */
@@ -403,10 +435,54 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
         }
         if (slot >= 0) d->cached[slot] = (uint32_t)length;
         uint32_t count = slot >= 0 ? 0 : ((const struct hm_packet *)data.contents)->count;
+        struct frame_trace *frame = NULL;
+        if (t) {
+            if (!t->open.first) t->open.first = began;
+            t->open.packets++;
+            t->open.bytes += length;
+            t->open.submit = CACurrentMediaTime();
+            t->open.stall += t->open.submit - began;
+            if (value & HM_PRESENT) {
+                uint32_t n = t->count;
+                if (n < TRACE_FRAMES) {
+                    frame = &t->frames[n];
+                    *frame = t->open;
+                    t->count = n + 1;
+                }
+                t->open = (struct frame_trace){0};
+            }
+        }
         dispatch_async(d->work, ^{
-            @autoreleasepool { [d render:data count:count present:(value & HM_PRESENT) != 0 slot:slot]; }
+            @autoreleasepool { [d render:data count:count present:(value & HM_PRESENT) != 0 slot:slot trace:frame]; }
         });
     }
+}
+
+/* NULL starts a recording, a path ends it. Under the MMIO callbacks' lock. */
+void hv_wayland_trace(HvWayland *display, const char *path) {
+    HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
+    if (!d) return;
+    struct trace *t = d->tracer;
+    if (!path) {
+        if (t) return;
+        d->tracer = calloc(1, sizeof *t);
+        return;
+    }
+    if (!t) return;
+    d->tracer = NULL;
+    /* The last frames are still on their way to the screen. */
+    usleep(200000);
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "first,submit,encoded,drawable,done,shown,stall,import,packets,imports,bytes\n");
+        for (uint32_t i = 0; i < t->count; i++) {
+            const struct frame_trace *r = &t->frames[i];
+            fprintf(f, "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%u,%u,%llu\n", r->first, r->submit, r->encoded,
+                    r->drawable, r->done, r->shown, r->stall, r->import, r->packets, r->imports, r->bytes);
+        }
+        fclose(f);
+    }
+    /* A presented handler can still be pending when the layer is hidden. Keep the page: this is a test tool. */
 }
 
 int hv_wayland_active(HvWayland *display) {
@@ -428,7 +504,7 @@ void hv_wayland_set_layer(HvWayland *display, void *layer) {
         @autoreleasepool {
             if (!d->active || !d->initialized || d.layer != target) return;
             id<MTLCommandBuffer> cb = [d->queue commandBuffer];
-            [d present:cb];
+            [d present:cb trace:NULL];
             [cb commit];
         }
     });
