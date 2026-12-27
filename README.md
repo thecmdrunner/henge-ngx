@@ -19,11 +19,11 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/hartlco/henge-ngx?style=flat-square&color=2E6BFF&labelColor=111111" alt="GPL-2.0-or-later"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/thecmdrunner/henge-ngx?style=flat-square&color=2E6BFF&labelColor=111111" alt="GPL-2.0-or-later"></a>
 </p>
 
-henge-ngx is my fork of [Leviidev’s Henge](https://github.com/Leviidev/Henge).
-I’ve optimized it for everyday use on my **M5 iPad Pro with a Magic Keyboard**.
+This is [thecmdrunner](https://github.com/thecmdrunner)'s fork of [hartlco's henge-ngx](https://github.com/hartlco/henge-ngx),
+which builds on [Leviidev’s Henge](https://github.com/Leviidev/Henge). It is the iPad app behind [Rove](https://github.com/thecmdrunner/rove).
 
 **I don’t provide prebuilt versions of the app.** If you have an Apple
 Developer account, point your coding agent at this repository on your Mac and
