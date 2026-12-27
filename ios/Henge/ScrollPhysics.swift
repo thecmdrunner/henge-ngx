@@ -6,6 +6,8 @@ final class ScrollPhysics: UIScrollView, UIScrollViewDelegate {
     /// Distances in points, positive further down and right.
     var moved: (CGPoint) -> Void = { _ in }
     var rested: () -> Void = {}
+    var began: () -> Void = {}
+    private static let live = NSHashTable<ScrollPhysics>.weakObjects()
     private var last = CGPoint.zero
     private static let middle = CGPoint(x: 1_000_000, y: 1_000_000)
 
@@ -29,6 +31,7 @@ final class ScrollPhysics: UIScrollView, UIScrollViewDelegate {
         panGestureRecognizer.minimumNumberOfTouches = fingers
         panGestureRecognizer.maximumNumberOfTouches = fingers
         recenter()
+        Self.live.add(self)
     }
 
     required init?(coder: NSCoder) { fatalError("Created programmatically") }
@@ -39,6 +42,8 @@ final class ScrollPhysics: UIScrollView, UIScrollViewDelegate {
     }
 
     /// A click or key ends the momentum, as it would on the iPad.
+    static func haltAll() { for physics in live.allObjects { physics.halt() } }
+
     func halt() {
         guard isDecelerating else { return }
         setContentOffset(contentOffset, animated: false)
@@ -55,6 +60,8 @@ final class ScrollPhysics: UIScrollView, UIScrollViewDelegate {
         last = contentOffset
         if delta != .zero { moved(delta) }
     }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { began() }
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
                                    targetContentOffset: UnsafeMutablePointer<CGPoint>) {

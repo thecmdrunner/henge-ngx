@@ -49,7 +49,10 @@ enum HardwareKeys {
                 pressed += 1
                 if [1, 10, 100, 1000].contains(pressed) { HengeLog.log("input", "hardware keys pressed so far: \(pressed)") }
             }
-            if down ? held.insert(usage).inserted : held.remove(usage) != nil { henge_vm_key_hid(usage, down ? 1 : 0) }
+            if down ? held.insert(usage).inserted : held.remove(usage) != nil {
+                if down { ScrollPhysics.haltAll() }
+                henge_vm_key_hid(usage, down ? 1 : 0)
+            }
             guard usage < 0xe0 else { continue }
             lastKey = CACurrentMediaTime()
             if !down { StickyKeys.shared.releaseAll() } // one key after a tap on Ctrl, Alt or Super
@@ -135,6 +138,7 @@ final class HardwareMouse {
     private var captureArch = false
     private var archButtons: UIEvent.ButtonMask = []
     private var scrollRest: DispatchWorkItem?
+    private var scrolling = false
     /// Click steadying. Pressing a trackpad rolls the finger a little, and iPadOS reports that as motion just
     /// before, during and after the press. The steps sent lately, to take back at a
     /// press, and the motion held back while a button is down, until it is clearly a drag.
@@ -359,10 +363,31 @@ final class HardwareMouse {
     private func scrolled(dx: Float, dy: Float) {
         guard dx != 0 || dy != 0, archPointer == .relative else { return }
         // GameController counts in its own units, about twelve pixels each.
-        henge_vm_scroll_by(Double(dx * scrollScale * 12), Double(dy * scrollScale * 12))
+        scroll(by: Double(dx * scrollScale * 12), Double(dy * scrollScale * 12))
+        restScroll()
+    }
+
+    func scroll(by x: Double, _ y: Double) {
         scrollRest?.cancel()
-        let rest = DispatchWorkItem { henge_vm_scroll_stop() }
+        scrollRest = nil
+        scrolling = true
+        henge_vm_scroll_by(x, y)
+    }
+
+    /// Programs add their own momentum to a stop that follows closely on a distance. The iPad has already added its.
+    func restScroll() {
+        scrollRest?.cancel()
+        let rest = DispatchWorkItem { [weak self] in self?.stopScroll() }
         scrollRest = rest
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: rest)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: rest)
+    }
+
+    /// Until this, Linux keeps the scrolling in the window where it began.
+    func stopScroll() {
+        scrollRest?.cancel()
+        scrollRest = nil
+        guard scrolling else { return }
+        scrolling = false
+        henge_vm_scroll_stop()
     }
 }

@@ -177,6 +177,7 @@ enum Keys {
     ]
 
     static func press(_ code: UInt16, shifted: Bool = false) {
+        ScrollPhysics.haltAll()
         if shifted { henge_vm_key(shift, 1) }
         henge_vm_key(code, 1)
         henge_vm_key(code, 0)
@@ -224,6 +225,7 @@ final class StickyKeys: ObservableObject {
             henge_vm_key(code, 0)
             down.remove(code)
         } else {
+            ScrollPhysics.haltAll()
             henge_vm_key(code, 1)
             down.insert(code)
         }
@@ -302,6 +304,7 @@ private struct HeldKey: View {
                     .onChanged { _ in
                         guard !down else { return }
                         down = true
+                        ScrollPhysics.haltAll()
                         henge_vm_key(code, 1)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }

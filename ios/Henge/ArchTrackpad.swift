@@ -50,7 +50,11 @@ struct ArchTrackpad: UIViewRepresentable {
             let glide = ScrollPhysics(on: self, touches: [NSNumber(value: UITouch.TouchType.direct.rawValue)], fingers: 2)
             glide.moved = { [weak self] in self?.scroll($0) }
             scrolling = [wheel, glide]
-            for physics in scrolling { physics.rested = { henge_vm_scroll_stop() } }
+            for physics in scrolling {
+                // On the main queue as scroll(_:) is, so they stay in order.
+                physics.began = { DispatchQueue.main.async { HardwareMouse.shared.stopScroll() } }
+                physics.rested = { DispatchQueue.main.async { HardwareMouse.shared.restScroll() } }
+            }
             let controls = UITapGestureRecognizer(target: self, action: #selector(showControls))
             controls.numberOfTouchesRequired = 4
             // A waiting recognizer would hold back every finger's lift.
@@ -124,7 +128,7 @@ struct ArchTrackpad: UIViewRepresentable {
             guard let layout, bounds.width > 0 else { return }
             let scale = CGFloat(layout.width) / bounds.width * CGFloat(HardwareMouse.shared.scrollScale)
             // UIKit can deliver a scroll before hover in the same event. Let hover position the pointer first.
-            DispatchQueue.main.async { henge_vm_scroll_by(delta.x * scale, delta.y * scale) }
+            DispatchQueue.main.async { HardwareMouse.shared.scroll(by: delta.x * scale, delta.y * scale) }
         }
 
         // UIKit calls these once per display frame with every finger that
@@ -135,7 +139,7 @@ struct ArchTrackpad: UIViewRepresentable {
         // press and release positions on the same queue as the button.
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             send(fingers.began(screen(touches)))
-            for physics in scrolling { physics.halt() }
+            ScrollPhysics.haltAll()
             guard let pointer = touches.first(where: { $0.type == .indirectPointer }) else { return }
             point(at: pointer.location(in: self))
             let mask = event?.buttonMask ?? []

@@ -120,3 +120,15 @@
 +		init_pixmaps();
  	}
  
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -1473,5 +1473,8 @@
+ 	struct wlr_pointer_axis_event *event = data;
+ 	idle_manager_notify_activity(seat->wlr_seat);
+-	cursor_set_visible(seat, /* visible */ true);
++	/* The end of a scroll can come after a finger has hidden the cursor. */
++	if (event->delta || event->delta_discrete) {
++		cursor_set_visible(seat, /* visible */ true);
++	}
+ 
+ 	/* input->scroll_factor is set for pointer/touch devices */

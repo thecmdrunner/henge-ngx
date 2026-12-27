@@ -75,15 +75,16 @@
 +#include <string.h>
  #include <libinput.h>
  #include <wlr/interfaces/wlr_pointer.h>
-@@ -178,4 +180,11 @@
+@@ -178,4 +180,12 @@
  			wlr_event.delta_discrete =
  				libinput_event_pointer_get_scroll_value_v120(pevent, axes[i]);
 +		}
 +		/* Henge sends the distances of a trackpad: 120 units a pixel, and
-+		 * a number out of range when the scrolling has come to rest. */
++		 * a number out of range when the scrolling has come to rest,
++		 * which libinput can add a last distance to. */
 +		if (strcmp(libinput_device_get_name(libinput_event_get_device(event)), "HengeVM Mouse") == 0) {
 +			wlr_event.source = WL_POINTER_AXIS_SOURCE_FINGER;
-+			wlr_event.delta = abs(wlr_event.delta_discrete) >= 1 << 30 ? 0 : wlr_event.delta_discrete / 120.0;
++			wlr_event.delta = abs(wlr_event.delta_discrete) >= 1 << 29 ? 0 : wlr_event.delta_discrete / 120.0;
 +			wlr_event.delta_discrete = 0;
  		}
  		wl_signal_emit_mutable(&pointer->events.axis, &wlr_event);
@@ -308,12 +309,32 @@
 +#include "henge-scroll.h"
  
  static void default_pointer_enter(struct wlr_seat_pointer_grab *grab,
-@@ -326,4 +327,8 @@
+@@ -325,4 +326,9 @@
+ 	struct wlr_seat_client *client = wlr_seat->pointer_state.focused_client;
  	if (client == NULL) {
- 		return;
++		return;
 +	}
 +
-+	if (source == WL_POINTER_AXIS_SOURCE_FINGER) {
-+		value = hm_finger_scroll(wlr_seat, client->client, value);
++	if (source == WL_POINTER_AXIS_SOURCE_FINGER &&
++			!hm_finger_scroll(wlr_seat, client->client, time, &value)) {
+ 		return;
  	}
+--- a/types/wlr_cursor.c
++++ b/types/wlr_cursor.c
+@@ -18,4 +18,5 @@
+ #include <wlr/util/box.h>
+ #include <wlr/util/log.h>
++#include <wlr/interfaces/wlr_output.h>
+ #include "types/wlr_output.h"
  
+@@ -579,4 +580,10 @@
+ 			&src_box, dst_width, dst_height, surface->current.transform,
+ 			hotspot_x, hotspot_y, wait_timeline, wait_point);
++
++		/* The pointer moves without a frame, so ask for one when the program waits for it. */
++		if (output_cursor->output_cursor->visible &&
++				!wl_list_empty(&surface->current.frame_callback_list)) {
++			wlr_output_update_needs_frame(output_cursor->output_cursor->output);
++		}
+ 
+ 		if (syncobj_surface_state != NULL &&
