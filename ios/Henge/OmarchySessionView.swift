@@ -297,6 +297,8 @@ private struct OmarchyConsole: View {
                            pointerEnabled: pointerEnabled, capture: capturePointer && hidden && !typing,
                            touchScreen: touchScreen,
                            reveal: { setHidden(false) })
+                    // Touch desktops open their panels from the screen's edges. iPadOS answers a second swipe.
+                    .defersSystemGestures(on: touchScreen ? .all : [])
                     .overlay { KeyboardCatcher(active: $typing, forLinux: true).frame(width: 0, height: 0) }
                     .accessibilityAction(named: "Show henge-ngx controls") { setHidden(false) }
                     .ignoresSafeArea(.container)
