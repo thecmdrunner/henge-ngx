@@ -34,6 +34,9 @@ struct ArchTrackpad: UIViewRepresentable {
         private var last = CGPoint.zero
         private var fraction = CGPoint.zero
         private var dragging = false
+        /// Keeps the screen at its full rate while the pointer moves, even where Linux has nothing to draw.
+        private var pace: CADisplayLink?
+        private var pointed = 0.0
 
         init() {
             super.init(frame: .zero)
@@ -83,6 +86,8 @@ struct ArchTrackpad: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil {
+                pace?.invalidate()
+                pace = nil
                 releaseDrag()
                 send(fingers.endAll())
                 HardwareMouse.shared.archButtonMask([])
@@ -109,6 +114,17 @@ struct ArchTrackpad: UIViewRepresentable {
             guard HardwareMouse.shared.archPointer == .absolute,
                   let p = ArchPointer.position(location, in: bounds, metal: metal) else { return }
             henge_vm_pointer_at(p.x, p.y)
+            pointed = CACurrentMediaTime()
+            if pace == nil {
+                pace = CADisplayLink(target: self, selector: #selector(refreshed))
+                pace?.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+                pace?.add(to: .main, forMode: .common)
+            }
+            pace?.isPaused = false
+        }
+
+        @objc private func refreshed(_ link: CADisplayLink) {
+            if CACurrentMediaTime() - pointed > 0.25 { link.isPaused = true }
         }
 
         @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {

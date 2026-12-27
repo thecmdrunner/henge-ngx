@@ -1867,7 +1867,7 @@ static void linux_point(void *ctx) {
 
 void hv_vm_pointer_at(double x, double y) {
     if (!isfinite(x) || !isfinite(y) || !begin_input(1)) return;
-    in_motion();
+    hv_wayland_pointer(board.wayland, x, y);
     hv_qos_pointer(&m);
     wake_display();
     if (board.linux_guest) {

@@ -74,10 +74,13 @@ struct frame_trace {
     uint64_t bytes;
 };
 struct trace {
+    _Atomic uint32_t points;
+    struct point_trace { double when; int x, y, linux; } point[TRACE_FRAMES];
     _Atomic uint32_t count;
     struct frame_trace open, frames[TRACE_FRAMES];
 };
 
+enum { LED = 32 };
 @interface HengeWaylandDisplay : NSObject {
 @public
     uint8_t *upload;
@@ -110,6 +113,7 @@ struct trace {
     uint32_t period; /* nanoseconds between refreshes */
     double refreshedAt; /* under irqLock */
     unsigned skipped; /* refreshes since a request, while frames wait for the screen */
+    double satOut; /* when a refresh last passed for that reason */
     _Atomic int drawing, showing; /* frames the guest sent, and frames on their way to the screen */
     _Atomic double input; /* when a finger or pointer last moved */
     _Atomic double slowUntil; /* frames too heavy for 120 Hz */
@@ -122,6 +126,8 @@ struct trace {
     CALayer *cursor; /* on the pointer queue, inside the screen's layer */
     CGPoint cursorAt, cursorHotspot; /* in output pixels, under irqLock */
     BOOL cursorMoving; /* under irqLock */
+    struct led { CGPoint at; double when; } led[LED]; /* where the iPad has put it, under irqLock */
+    unsigned leads;
     CGPoint nextHotspot;
     BOOL listening;
     BOOL initialized;
@@ -534,9 +540,12 @@ static int refresh(HengeWaylandDisplay *d, double period, double when) {
     int waiting = d->armed ? LATE_FRAME : NO_FRAME;
     /* A frame takes 17 ms to reach the screen, one refresh at 60 Hz and two
        at 120. More in line would stay in line, and lag behind the finger, for
-       as long as it moves. Sit one out. */
-    int most = period < 0.012 ? 3 : 2;
-    if (waiting && (d->drawing + d->showing < most || ++d->skipped > 3)) {
+       as long as it moves. Sit one out. After a pause iPadOS can take one
+       refresh more by itself, which nothing here shortens: try once a second. */
+    int line = d->drawing + d->showing, most = period < 0.012 ? 3 : 2;
+    bool behind = line > most || (line == most && when - d->satOut > 1);
+    if (waiting && behind) d->satOut = when;
+    if (waiting && (!behind || ++d->skipped > 3)) {
         waiting = FRAME;
         d->skipped = 0;
         d->armed = NO;
@@ -745,6 +754,21 @@ static int refresh(HengeWaylandDisplay *d, double period, double when) {
 }
 @end
 
+static void trace_point(HengeWaylandDisplay *d, CGPoint at, int linux) {
+    struct trace *t = d->tracer;
+    uint32_t i = t ? t->points++ : TRACE_FRAMES;
+    if (i < TRACE_FRAMES) t->point[i] = (struct point_trace){CACurrentMediaTime(), (int)at.x, (int)at.y, linux};
+}
+
+/* Under irqLock. Whether Linux only repeats, in its own rounding, where the
+   iPad has just put the pointer. Anywhere else, Linux moved it. */
+static bool has_led(HengeWaylandDisplay *d, CGPoint at) {
+    double now = CACurrentMediaTime();
+    for (unsigned i = 0; i < LED; i++)
+        if (d->led[i].when > now - 0.25 && fabs(d->led[i].at.x - at.x) <= 2 && fabs(d->led[i].at.y - at.y) <= 2) return true;
+    return false;
+}
+
 static CGImageRef cursor_image(const uint8_t *pixels, uint32_t width, uint32_t height) {
     CFDataRef copy = CFDataCreate(NULL, pixels, 4 * width * height);
     CGDataProviderRef provider = copy ? CGDataProviderCreateWithCFData(copy) : NULL;
@@ -888,10 +912,13 @@ void hv_wayland_write(void *opaque, uint64_t off, uint64_t value, unsigned size)
         return;
     }
     if (off == HM_CURSOR_AT) {
+        CGPoint at = CGPointMake((int16_t)(value >> 16), (int16_t)value);
+        trace_point(d, at, 1);
         os_unfair_lock_lock(&d->irqLock);
-        d->cursorAt = CGPointMake((int16_t)(value >> 16), (int16_t)value);
+        bool known = has_led(d, at);
+        if (!known) d->cursorAt = at;
         os_unfair_lock_unlock(&d->irqLock);
-        [d placeCursor];
+        if (!known) [d placeCursor];
         return;
     }
     if (off == HM_CURSOR_HOTSPOT) {
@@ -1022,6 +1049,26 @@ void hv_wayland_input(HvWayland *display) {
     if (d) d->input = CACurrentMediaTime();
 }
 
+/* UIKit reports the pointer once for each refresh. By way of Linux it would
+   arrive unevenly, twice in one refresh and not at all in the next. */
+void hv_wayland_pointer(HvWayland *display, double x, double y) {
+    HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
+    if (!d) return;
+    double now = d->input = CACurrentMediaTime();
+    uint32_t width = d->mode >> 16, height = d->mode & 0xffff;
+    if (!width || !height) return;
+    CGPoint at = CGPointMake(floor(MIN(MAX(x, 0) * width, width - 1)), floor(MIN(MAX(y, 0) * height, height - 1)));
+    trace_point(d, at, 0);
+    os_unfair_lock_lock(&d->irqLock);
+    d->led[d->leads++ % LED] = (struct led){at, now};
+    d->cursorAt = at;
+    os_unfair_lock_unlock(&d->irqLock);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [d moveCursor];
+    [CATransaction commit];
+}
+
 /* NULL starts a recording, a path ends it. Under the MMIO callbacks' lock. */
 void hv_wayland_trace(HvWayland *display, const char *path) {
     HengeWaylandDisplay *d = (__bridge HengeWaylandDisplay *)display;
@@ -1044,6 +1091,14 @@ void hv_wayland_trace(HvWayland *display, const char *path) {
             fprintf(f, "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%u,%u,%llu\n", r->first, r->submit, r->encoded,
                     r->drawable, r->done, r->shown, r->stall, r->import, r->packets, r->imports, r->bytes);
         }
+        fclose(f);
+    }
+    char points[1024];
+    snprintf(points, sizeof points, "%s.pointer", path);
+    if (t->points && (f = fopen(points, "w"))) {
+        fprintf(f, "when,x,y,linux\n");
+        for (uint32_t i = 0; i < MIN(t->points, TRACE_FRAMES); i++)
+            fprintf(f, "%.6f,%d,%d,%d\n", t->point[i].when, t->point[i].x, t->point[i].y, t->point[i].linux);
         fclose(f);
     }
     /* A presented handler can still be pending when the layer is hidden. Keep the page: this is a test tool. */

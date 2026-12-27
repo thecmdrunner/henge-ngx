@@ -321,6 +321,23 @@ static void test_cursor(HvWayland *gpu, struct hm_packet *packet) {
     hv_wayland_write(gpu, HM_CURSOR, (HM_CURSOR_AXIS + 1) << 16 | 24, 4);
     usleep(100000);
     assert(!cursor.hidden && CGPointEqualToPoint(cursor.frame.origin, CGPointMake(-2, -3)));
+    /* The iPad moves it at once. Linux repeating that late does not pull it back, */
+    int w = HM_WIDTH, h = HM_HEIGHT;
+    hv_wayland_pointer(gpu, 0.25, 0.5);
+    hv_wayland_pointer(gpu, 0.5, 0.5);
+    CGPoint led = cursor.position;
+    assert(fabs(led.x - (w / 2 - 4) * (HM_WIDTH / 2.0) / w) < 1);
+    hv_wayland_write(gpu, HM_CURSOR_AT, (uint32_t)(w / 4 + 1) << 16 | (uint32_t)(h / 2), 4);
+    usleep(50000);
+    assert(CGPointEqualToPoint(cursor.position, led));
+    /* but Linux putting it elsewhere does, and so does a later return. */
+    hv_wayland_write(gpu, HM_CURSOR_AT, 104 << 16 | 206, 4);
+    usleep(50000);
+    assert(!CGPointEqualToPoint(cursor.position, led));
+    usleep(250000);
+    hv_wayland_write(gpu, HM_CURSOR_AT, (uint32_t)(w / 2) << 16 | (uint32_t)(h / 2), 4);
+    usleep(50000);
+    assert(fabs(cursor.position.x - led.x) < 1);
     hv_wayland_write(gpu, HM_CURSOR, 0, 4);
     usleep(100000);
     assert(cursor.hidden);
