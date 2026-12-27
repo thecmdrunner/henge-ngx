@@ -1,5 +1,10 @@
 # Changelog
 
+## Rove 0.1.3
+
+- The app is the same as 0.1.2. The change is in Linux, in [Rove's scripts](https://github.com/thecmdrunner/rove): a busy page holds up video in Chrome less.
+- Settings shows the right version. It said 0.1.0 in every release so far.
+
 ## Rove 0.1.2
 
 - Settings has an Optimize battery switch. It keeps motion in Linux at 60 frames a second, and works while Linux runs. On an M5 iPad Pro, an animation nobody touches then takes about a tenth of the processor power. Low Power Mode does the same.
